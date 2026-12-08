@@ -17,4 +17,5 @@ keystore.properties
 *.jks
 *.keystore
 .kotlin/
+__pycache__/
 
