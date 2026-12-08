@@ -290,7 +290,7 @@ class CameraOptionCodecTest {
         assertNull(o.byType(18))
         assertEquals(listOf(p.RES_REC_LIMIT), p.all.filter { it.unbounded })
         assertEquals(
-            listOf(7, 16, 12, 2, 21, 17, 6, 8, 3, 18),
+            listOf(7, 16, 12, 2, 4, 17, 6, 8, 3, 18),
             CameraMode.entries.map { ShootingParameters.functionMode(it) }
         )
     }

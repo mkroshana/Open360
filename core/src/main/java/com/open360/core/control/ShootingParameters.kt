@@ -71,13 +71,17 @@ object ShootingParameters {
 
     fun byType(type: Int): ParameterSpec? = byTypeMap[type]
 
-    /** The function mode that holds [mode]'s shooting parameters on a GO 3S. */
+    /**
+     * The function mode that holds [mode]'s shooting parameters on a GO 3S. Slow Motion is 4: it
+     * read 1920x1080 at 200 there, and a clip recorded then matched. Mode 21, which the published
+     * list names slow motion, holds a copy of Video's values on this camera.
+     */
     fun functionMode(mode: CameraMode): Int = when (mode) {
         CameraMode.VIDEO -> 7
         CameraMode.FREEFRAME_PRO -> 16
         CameraMode.TIMESHIFT -> 12
         CameraMode.TIMELAPSE -> 2
-        CameraMode.SLOW_MOTION -> 21
+        CameraMode.SLOW_MOTION -> 4
         CameraMode.LOOP_RECORDING -> 17
         CameraMode.PHOTO -> 6
         CameraMode.HDR_PHOTO -> 8
