@@ -4,7 +4,14 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -347,5 +354,112 @@ class GpsRemoteBleManagerTest {
         // Reply arriving after link reset/forget must be ignored
         manager.handleIncomingNotification(bleMessagePacket(0xC8, req.sequence))
         assertNull(manager.state.value.details.subModes)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun requestIsCompletedByTheReplyWithItsSequenceNumber() = runTest {
+        val (manager, queued) = createManager()
+
+        val first = async { manager.request(Go2BleProtocol.CMD_GET_OPTIONS, byteArrayOf(0x0a, 0x01, 0x4c), 3_000L) }
+        val second = async { manager.request(10, byteArrayOf(0x0a, 0x01, 0x21, 0x10, 0x07), 3_000L) }
+        runCurrent()
+        val firstSent = queued.first { it.commandCode == Go2BleProtocol.CMD_GET_OPTIONS }
+        val secondSent = queued.first { it.commandCode == 10 }
+        assertTrue(firstSent.sequence != secondSent.sequence)
+        assertArrayEquals(byteArrayOf(0x0a, 0x01, 0x21, 0x10, 0x07), secondSent.payload)
+
+        // Answered in the other order: each reply goes to the request with its number
+        val secondBody = byteArrayOf(0x08, 0x21)
+        val firstBody = byteArrayOf(0x08, 0x4c, 0x12, 0x03, 0xe0.toByte(), 0x04, 0x02)
+        manager.handleIncomingNotification(bleMessagePacket(0xC8, secondSent.sequence, secondBody))
+        manager.handleIncomingNotification(bleMessagePacket(0xC8, firstSent.sequence, firstBody))
+
+        val secondReply = second.await()!!
+        val firstReply = first.await()!!
+        assertEquals(200, secondReply.status)
+        assertArrayEquals(secondBody, secondReply.body)
+        assertTrue(firstReply.isOk)
+        assertArrayEquals(firstBody, firstReply.body)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun requestIsGivenAnErrorStatusWithItsBody() = runTest {
+        val (manager, queued) = createManager()
+
+        val pending = async { manager.request(16, byteArrayOf(0x0a, 0x00), 3_000L) }
+        runCurrent()
+        val sent = queued.last()
+        val body = "msg execute err.".toByteArray()
+        manager.handleIncomingNotification(bleMessagePacket(500, sent.sequence, body))
+
+        val reply = pending.await()!!
+        assertEquals(500, reply.status)
+        assertFalse(reply.isOk)
+        assertArrayEquals(body, reply.body)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun requestWithNoReplyTimesOutWithNull() = runTest {
+        val (manager, queued) = createManager()
+
+        val pending = async { manager.request(Go2BleProtocol.CMD_GET_OPTIONS, byteArrayOf(0x0a, 0x01, 0x4c), 3_000L) }
+        runCurrent()
+        val sent = queued.last()
+        advanceTimeBy(3_001L)
+        assertNull(pending.await())
+
+        // A late reply finds nobody waiting and is ignored
+        manager.handleIncomingNotification(bleMessagePacket(0xC8, sent.sequence, byteArrayOf(0x08, 0x4c)))
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun forgetPendingRepliesReleasesAWaitingRequest() = runTest {
+        val (manager, _) = createManager()
+
+        val pending = async { manager.request(Go2BleProtocol.CMD_GET_OPTIONS, byteArrayOf(0x0a, 0x01, 0x4c), 60_000L) }
+        runCurrent()
+        manager.forgetPendingReplies()
+        runCurrent()
+        assertTrue(pending.isCompleted)
+        assertNull(pending.await())
+    }
+
+    @Test
+    fun requestIsNullAtOnceWhenTheCameraIsOff() = runTest {
+        val (manager, queued) = createManager()
+        manager.setConnectionStatusForTesting(BleConnectionStatus.CONNECTED, isCameraAwake = false)
+
+        assertNull(manager.request(Go2BleProtocol.CMD_GET_OPTIONS, byteArrayOf(0x0a, 0x01, 0x4c), 3_000L))
+        assertTrue(queued.isEmpty())
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun sequenceNumbersSkipOneARequestIsWaitingOn() = runTest {
+        val (manager, queued) = createManager()
+
+        val pending = async { manager.request(Go2BleProtocol.CMD_GET_OPTIONS, byteArrayOf(0x0a, 0x01, 0x4c), 600_000L) }
+        runCurrent()
+        val waitingSeq = queued.last().sequence
+
+        // Through more than a full wrap of the count, nothing else gets the waiting number
+        repeat(300) { manager.takePhoto() }
+        val others = queued.filter { it.commandCode != Go2BleProtocol.CMD_GET_OPTIONS }
+        assertTrue(others.size >= 254)
+        assertTrue(others.none { it.sequence == waitingSeq })
+
+        manager.handleIncomingNotification(bleMessagePacket(0xC8, waitingSeq, byteArrayOf(0x08, 0x4c)))
+        assertEquals(200, pending.await()!!.status)
+    }
+
+    @Test
+    fun commandChannelLimitIsOneNotificationLessTheHeaders() {
+        val (manager, _) = createManager()
+        // Before the MTU is raised from 23 nothing fits
+        assertEquals(0, manager.commandChannel.maxReplyBodyBytes)
     }
 }

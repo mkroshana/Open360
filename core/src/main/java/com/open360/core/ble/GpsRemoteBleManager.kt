@@ -28,6 +28,8 @@ import com.open360.core.model.Insta360CameraModel
 import android.util.Log
 import androidx.core.content.ContextCompat
 import androidx.core.content.edit
+import com.open360.core.control.CameraCommandChannel
+import com.open360.core.control.CameraReply
 import com.open360.core.gps.GpsSendPacer
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -373,6 +375,9 @@ class GpsRemoteBleManager(private val context: Context) {
     @Volatile
     private var deviceIdentityQuerySeq = -1
 
+    // Requests made through request(), waiting for their reply, by sequence number
+    private val commandReplies = ConcurrentHashMap<Int, CompletableDeferred<CameraReply?>>()
+
     // When the camera first answered on the current link, null until it does, and whether the
     // link was opened by an automatic reconnection
     @Volatile
@@ -420,8 +425,15 @@ class GpsRemoteBleManager(private val context: Context) {
     }
 
     private fun nextSeq(): Int = synchronized(subModeLock) {
-        val s = sequenceNumber
+        var s = sequenceNumber
         sequenceNumber = if (sequenceNumber >= 254) 1 else sequenceNumber + 1
+        // A number a request() is still waiting on is skipped, so its reply is not mistaken
+        var tries = 1
+        while (commandReplies.containsKey(s) && tries < 254) {
+            s = sequenceNumber
+            sequenceNumber = if (sequenceNumber >= 254) 1 else sequenceNumber + 1
+            tries++
+        }
         pendingSubModeWrites.remove(s)
         s
     }
@@ -1217,6 +1229,38 @@ class GpsRemoteBleManager(private val context: Context) {
     }
 
     /**
+     * Sends any command and waits for the reply that carries its sequence number, whatever its
+     * status. Null at once when the camera is not on, and when no reply comes within [timeoutMs]
+     * or the link ends first. A reply longer than one notification does not arrive whole (seen
+     * from the PC at MTU 247: the link went silent until reopened), so callers keep their
+     * replies within [commandChannel]'s limit.
+     */
+    suspend fun request(commandCode: Int, payload: ByteArray, timeoutMs: Long): CameraReply? {
+        if (!cameraIsOn()) return null
+        val reply = CompletableDeferred<CameraReply?>()
+        // Registered under the same lock nextSeq() takes, so the number is never handed out again meanwhile
+        val seq = synchronized(subModeLock) { nextSeq().also { commandReplies[it] = reply } }
+        try {
+            queuePacket(Go2BleProtocol.encodeMessagePacket(Go2BleProtocol.encodeInnerMessage(commandCode, seq, payload)))
+            return withTimeoutOrNull(timeoutMs) { reply.await() }
+        } finally {
+            commandReplies.remove(seq, reply)
+        }
+    }
+
+    /** [request] over this link, for the settings layer. */
+    val commandChannel: CameraCommandChannel = object : CameraCommandChannel {
+        // A reply must fit one notification: the ATT MTU less the 3-byte ATT header, less the
+        // envelope's 5-byte header and 2-byte CRC, less the 16-byte inner header. 221 bytes at
+        // the MTU of 247 a GO 3S takes; nothing fits before the MTU has been raised from 23.
+        override val maxReplyBodyBytes: Int?
+            get() = (attMtu - 3 - 7 - 16).coerceAtLeast(0)
+
+        override suspend fun request(commandCode: Int, payload: ByteArray, timeoutMs: Long): CameraReply? =
+            this@GpsRemoteBleManager.request(commandCode, payload, timeoutMs)
+    }
+
+    /**
      * Wakes a camera that is off by opening a fresh link to it, on which the wake-up
      * authorization is the first thing sent.
      */
@@ -1524,6 +1568,7 @@ class GpsRemoteBleManager(private val context: Context) {
 
                 0xC8 -> { // 200 OK Response
                     Log.v(TAG, "Camera returned 200 OK for seq ${inner.sequence}")
+                    commandReplies.remove(inner.sequence)?.complete(CameraReply(inner.commandCode, inner.payload))
                     // Replies carry the sequence number of the request they answer
                     if (inner.sequence == captureStatusQuerySeq) {
                         captureStatusQuerySeq = -1
@@ -1618,6 +1663,7 @@ class GpsRemoteBleManager(private val context: Context) {
 
                 in 100..599 -> {
                     Log.w(TAG, "Camera returned status ${inner.commandCode} for seq ${inner.sequence}: $hexPayload")
+                    commandReplies.remove(inner.sequence)?.complete(CameraReply(inner.commandCode, inner.payload))
                     synchronized(subModeLock) {
                         if (pendingSubModeWrites.remove(inner.sequence) != null) {
                             promoteDeferredSubModeIfReadyLocked()
@@ -1995,6 +2041,7 @@ class GpsRemoteBleManager(private val context: Context) {
         startCaptureSeq = -1
         stopCaptureSeq = -1
         clockQueries.clear()
+        for (seq in commandReplies.keys) commandReplies.remove(seq)?.complete(null)
         synchronized(subModeLock) {
             pendingSubModeWrites.clear()
             deferredConfirmedSubMode = null
