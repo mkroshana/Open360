@@ -27,8 +27,11 @@ import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -84,7 +87,9 @@ fun UnifiedRecordingBar(
     onModeSelected: (CaptureMode) -> Unit,
     onCameraModeSelected: (CameraMode) -> Unit,
     onShutterClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    canOpenShootingSettings: Boolean = false,
+    onOpenShootingSettings: () -> Unit = {}
 ) {
     val haptic = LocalHapticFeedback.current
     val reducedMotion = rememberReducedMotion()
@@ -100,6 +105,13 @@ fun UnifiedRecordingBar(
         targetValue = if (isRecording) 1f else 0f,
         animationSpec = tween(if (isRecording) 160 else 110, easing = EaseOutCubic),
         label = "barRecordingAlpha"
+    )
+
+    val shootingSettingsShown = canOpenShootingSettings && !isRecording
+    val settingsAlpha by animateFloatAsState(
+        targetValue = if (shootingSettingsShown) 1f else 0f,
+        animationSpec = tween(if (reducedMotion) 120 else 150, easing = EaseOutCubic),
+        label = "barShootingSettingsAlpha"
     )
 
     Surface(
@@ -148,9 +160,26 @@ fun UnifiedRecordingBar(
                             textStyle = MaterialTheme.typography.labelMedium,
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .padding(end = 52.dp)
                                 .graphicsLayer { alpha = 1f - recordingAlpha }
                                 .then(if (isRecording) Modifier.clearAndSetSemantics {} else Modifier)
                         )
+
+                        // Always laid out, so the Video and Photo control and the shutter never move;
+                        // invisible, disabled and silent when there is nothing to open or a recording runs.
+                        IconButton(
+                            onClick = onOpenShootingSettings,
+                            enabled = shootingSettingsShown,
+                            modifier = Modifier
+                                .align(Alignment.CenterEnd)
+                                .graphicsLayer { alpha = settingsAlpha }
+                                .then(if (shootingSettingsShown) Modifier else Modifier.clearAndSetSemantics {})
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Tune,
+                                contentDescription = "Shooting Settings"
+                            )
+                        }
 
                         Row(
                             verticalAlignment = Alignment.CenterVertically,

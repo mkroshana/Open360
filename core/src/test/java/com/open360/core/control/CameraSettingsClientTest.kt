@@ -233,4 +233,53 @@ class CameraSettingsClientTest {
             order
         )
     }
+
+    @Test
+    fun readsATimelapseInterval() = runTest {
+        val channel = FakeChannel()
+        channel.replies.add(ok("0a0310f403"))
+        val client = CameraSettingsClient { channel }
+
+        assertEquals(500, client.readTimelapseInterval(1))
+        assertEquals(CameraOptionCodec.CMD_GET_TIMELAPSE_OPTIONS, channel.sent.single().command)
+        assertArrayEquals(hex("0801"), channel.sent.single().payload)
+
+        // No reply, an error status, no link
+        assertNull(client.readTimelapseInterval(1))
+        channel.replies.add(CameraReply(500, ByteArray(0)))
+        assertNull(client.readTimelapseInterval(1))
+        assertNull(CameraSettingsClient { null }.readTimelapseInterval(1))
+    }
+
+    @Test
+    fun aTimelapseIntervalWriteIsReadBack() = runTest {
+        val channel = FakeChannel()
+        val client = CameraSettingsClient { channel }
+
+        // Kept
+        channel.replies.addAll(listOf(ok(""), ok("0a0310d00f")))
+        assertEquals(WriteOutcome.Kept(CameraValue.Number(2000)), client.writeTimelapseInterval(1, 2000))
+        assertEquals(
+            listOf(CameraOptionCodec.CMD_SET_TIMELAPSE_OPTIONS, CameraOptionCodec.CMD_GET_TIMELAPSE_OPTIONS),
+            channel.sent.map { it.command }
+        )
+        assertArrayEquals(hex("0a0310d00f1001"), channel.sent[0].payload)
+        assertArrayEquals(hex("0801"), channel.sent[1].payload)
+
+        // The camera answers 200 and keeps the interval it had, as it did for Starlapse
+        channel.replies.addAll(listOf(ok(""), ok("0a0310b817")))
+        assertEquals(WriteOutcome.Changed(CameraValue.Number(3000)), client.writeTimelapseInterval(5, 10000))
+
+        // Refused, then accepted without a read-back, then no answer at all
+        channel.replies.add(CameraReply(500, ByteArray(0)))
+        assertEquals(WriteOutcome.Refused(500), client.writeTimelapseInterval(1, 2000))
+        channel.replies.addAll(listOf(ok(""), null))
+        assertEquals(WriteOutcome.Unconfirmed, client.writeTimelapseInterval(1, 2000))
+        assertEquals(WriteOutcome.NoAnswer, client.writeTimelapseInterval(1, 2000))
+
+        // Nothing is sent for an interval that is not positive
+        val before = channel.sent.size
+        assertEquals(WriteOutcome.Invalid, client.writeTimelapseInterval(1, 0))
+        assertEquals(before, channel.sent.size)
+    }
 }

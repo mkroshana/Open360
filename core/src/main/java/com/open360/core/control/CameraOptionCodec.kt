@@ -14,6 +14,9 @@ import com.open360.core.protocol.WireType
  *   `{ repeated option_types = 1; PhotographyOptions value = 2; function_mode = 3; }`
  * - SET_PHOTOGRAPHY_OPTIONS (9): `{ repeated option_types = 1; PhotographyOptions value = 2; function_mode = 3; }`,
  *   answered `{ repeated success_types = 1; }`
+ * - GET_TIMELAPSE_OPTIONS (17): `{ mode = 1; }`, answered `{ TimelapseOptions timelapse_options = 1; }`
+ * - SET_TIMELAPSE_OPTIONS (18): `{ TimelapseOptions timelapse_options = 1; mode = 2; }`, answered empty.
+ *   TimelapseOptions is `{ duration = 1; lapseTime = 2; output_type = 3; accelerate_fequency = 4; }`
  *
  * Inside Options and PhotographyOptions a value's field number is its type, so one table-driven
  * codec serves both. The type lists are written packed, except in SET_OPTIONS, where one field
@@ -25,6 +28,8 @@ object CameraOptionCodec {
     const val CMD_GET_OPTIONS = 8
     const val CMD_SET_PHOTOGRAPHY_OPTIONS = 9
     const val CMD_GET_PHOTOGRAPHY_OPTIONS = 10
+    const val CMD_GET_TIMELAPSE_OPTIONS = 17
+    const val CMD_SET_TIMELAPSE_OPTIONS = 18
 
     // Estimated worst-case bytes of a value in a reply, besides its tag. Varints of up to
     // 64 bits take 10 bytes; non-negative enums and sint32 values take 5 at most. Text and
@@ -85,6 +90,31 @@ object CameraOptionCodec {
 
     /** The types under success_types; null when the reply is malformed. */
     fun parseSetShootingParameterReply(body: ByteArray): List<Int>? = parseTypeList(body)
+
+    /** [timelapseMode] is 1 for Timelapse and 2 for Interval Photo (TimelapseMode). */
+    fun getTimelapseOptionsRequest(timelapseMode: Int): ByteArray =
+        ProtoWriter().varint(1, timelapseMode.toLong()).toByteArray()
+
+    /**
+     * Sets only the interval (lapseTime, milliseconds). The other fields are left out, which the
+     * camera took as no change: a Timelapse's duration and output type read the same after it.
+     */
+    fun setTimelapseIntervalRequest(timelapseMode: Int, intervalMs: Int): ByteArray =
+        ProtoWriter()
+            .message(1) { varint(2, intervalMs.toLong()) }
+            .varint(2, timelapseMode.toLong())
+            .toByteArray()
+
+    /** The interval in milliseconds, 0 when the camera names none; null when the reply is malformed. */
+    fun parseTimelapseIntervalReply(body: ByteArray): Int? {
+        val fields = ProtoReader.parse(body) ?: return null
+        val parts = ProtoReader.all(fields, 1)
+        if (parts.any { it.wireType != WireType.LEN }) return null
+        val options = ProtoReader.parse(parts.fold(ByteArray(0)) { acc, part -> acc + part.bytes }) ?: return null
+        val interval = ProtoReader.all(options, 2).lastOrNull() ?: return 0
+        if (interval.wireType != WireType.VARINT || interval.numeric !in 0..Int.MAX_VALUE) return null
+        return interval.numeric.toInt()
+    }
 
     /**
      * Splits a read of [specs] into requests. With no limit it is one request. With one, a

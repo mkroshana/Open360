@@ -24,6 +24,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
@@ -41,6 +42,10 @@ import com.open360.core.ble.ClassicSppCameraClient
 import com.open360.core.connection.ConnectionPreferences
 import com.open360.core.connection.ConnectionSettings
 import com.open360.core.connection.DirectCameraControlBridge
+import com.open360.core.control.CameraSettingsClient
+import com.open360.core.control.ShootingMenus
+import com.open360.core.control.ShootingSettingsController
+import com.open360.core.control.TransportCommandChannel
 import com.open360.core.model.CameraTransportMode
 import com.open360.core.model.CaptureMode
 import com.open360.core.usb.CameraUsbClient
@@ -51,6 +56,7 @@ import com.open360.ui.camera.CameraStatusText
 import com.open360.ui.camera.CameraStatusTopBar
 import com.open360.ui.camera.CameraViewModel
 import com.open360.ui.camera.ConnectionMethodsSheet
+import com.open360.ui.camera.ShootingSettingsSheet
 import com.open360.ui.camera.UnifiedRecordingBar
 import com.open360.ui.camera.WakeUpIdDialog
 import com.open360.ui.camera.WakeUpSetupDialog
@@ -193,6 +199,35 @@ fun Open360App(
             } else {
                 null
             }
+    }
+
+    val shootingScope = rememberCoroutineScope()
+    val shootingController = remember(cameraViewModel, directBridge) {
+        ShootingSettingsController(
+            CameraSettingsClient {
+                directBridge?.activeTransportClient()?.let(::TransportCommandChannel)
+                    ?: cameraViewModel.bleManager.commandChannel
+            },
+            shootingScope
+        )
+    }
+    val shootingMenu = remember(resolvedModel, effectiveCameraMode) {
+        effectiveCameraMode?.let { ShootingMenus.of(resolvedModel, it) }
+    }
+    val canOpenShootingSettings = shootingMenu != null && isReady && !uiState.linkedThroughPeer &&
+        !effectiveRecording && !effectiveIsStarting && !effectiveIsStopping && !effectiveIsTakingPhoto
+    var shootingSheetOpen by rememberSaveable { mutableStateOf(false) }
+    val shootingSheetShown = shootingSheetOpen && canOpenShootingSettings
+    LaunchedEffect(shootingSheetOpen, canOpenShootingSettings) {
+        if (shootingSheetOpen && !canOpenShootingSettings) shootingSheetOpen = false
+    }
+    LaunchedEffect(shootingSheetShown, effectiveCameraMode, shootingMenu) {
+        val mode = effectiveCameraMode
+        if (shootingSheetShown && mode != null && shootingMenu != null) {
+            shootingController.open(mode, shootingMenu)
+        } else {
+            shootingController.close()
+        }
     }
 
     val handleShutterClick: () -> Unit = {
@@ -366,7 +401,9 @@ fun Open360App(
                     cameraMode = effectiveCameraMode,
                     onModeSelected = handleModeSelected,
                     onCameraModeSelected = handleCameraModeSelected,
-                    onShutterClick = handleShutterClick
+                    onShutterClick = handleShutterClick,
+                    canOpenShootingSettings = canOpenShootingSettings,
+                    onOpenShootingSettings = { shootingSheetOpen = true }
                 )
                 HorizontalDivider(
                     thickness = 1.dp,
@@ -616,6 +653,21 @@ fun Open360App(
             onDismiss = { liveViewViewModel.closeFullscreen() },
             canSelectResolution = (resolvedModel?.supportsVariableLivePreviewResolution
                 ?: liveViewState.supportsResolutionSelection) && !liveViewState.resolutionLockedByCamera
+        )
+    }
+
+    if (shootingSheetShown) {
+        val shootingState by shootingController.state.collectAsState()
+        ShootingSettingsSheet(
+            modeName = effectiveCameraMode?.label ?: "",
+            state = shootingState,
+            onChoose = shootingController::choose,
+            onRetry = shootingController::retry,
+            onDismissNotice = shootingController::dismissNotice,
+            onDismiss = {
+                shootingSheetOpen = false
+                shootingController.close()
+            }
         )
     }
 

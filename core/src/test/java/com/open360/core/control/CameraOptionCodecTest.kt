@@ -294,4 +294,26 @@ class CameraOptionCodecTest {
             CameraMode.entries.map { ShootingParameters.functionMode(it) }
         )
     }
+
+    @Test
+    fun timelapseIntervalRequests() {
+        assertArrayEquals(hex("0801"), CameraOptionCodec.getTimelapseOptionsRequest(1))
+        // options { lapseTime = 2000 }, then the mode
+        assertArrayEquals(hex("0a0310d00f1001"), CameraOptionCodec.setTimelapseIntervalRequest(1, 2000))
+        assertArrayEquals(hex("0a0310b8171002"), CameraOptionCodec.setTimelapseIntervalRequest(2, 3000))
+    }
+
+    @Test
+    fun timelapseIntervalReplies() {
+        // lapseTime alone, and beside a duration and an output type
+        assertEquals(500, CameraOptionCodec.parseTimelapseIntervalReply(hex("0a0310f403")))
+        assertEquals(3000, CameraOptionCodec.parseTimelapseIntervalReply(hex("0a07083c10b8171801")))
+        // No options, or options without an interval: none set
+        assertEquals(0, CameraOptionCodec.parseTimelapseIntervalReply(ByteArray(0)))
+        assertEquals(0, CameraOptionCodec.parseTimelapseIntervalReply(hex("0a02083c")))
+        // Cut short, options that are not a message, an interval that is not a number
+        assertNull(CameraOptionCodec.parseTimelapseIntervalReply(hex("0a0310f4")))
+        assertNull(CameraOptionCodec.parseTimelapseIntervalReply(hex("0801")))
+        assertNull(CameraOptionCodec.parseTimelapseIntervalReply(hex("0a03120100")))
+    }
 }

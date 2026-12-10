@@ -50,6 +50,37 @@ class CameraSettingsClient(private val channel: () -> CameraCommandChannel?) {
     suspend fun writeShootingParameter(functionMode: Int, spec: ParameterSpec, value: CameraValue): WriteOutcome =
         mutex.withLock { writeLocked(spec, value, functionMode) }
 
+    /**
+     * The interval between frames or photos in milliseconds for a TimelapseMode (1 Timelapse,
+     * 2 Interval Photo); null when there is no link or the request failed.
+     */
+    suspend fun readTimelapseInterval(timelapseMode: Int): Int? =
+        mutex.withLock { readIntervalLocked(timelapseMode) }
+
+    /** The camera turns down an interval it does not offer by keeping the one it had: [WriteOutcome.Changed]. */
+    suspend fun writeTimelapseInterval(timelapseMode: Int, intervalMs: Int): WriteOutcome = mutex.withLock {
+        if (intervalMs <= 0) return@withLock WriteOutcome.Invalid
+        val link = channel() ?: return@withLock WriteOutcome.NoAnswer
+        val reply = link.request(
+            CameraOptionCodec.CMD_SET_TIMELAPSE_OPTIONS,
+            CameraOptionCodec.setTimelapseIntervalRequest(timelapseMode, intervalMs)
+        ) ?: return@withLock WriteOutcome.NoAnswer
+        if (!reply.isOk) return@withLock WriteOutcome.Refused(reply.status)
+        val now = readIntervalLocked(timelapseMode) ?: return@withLock WriteOutcome.Unconfirmed
+        val value = CameraValue.Number(now.toLong())
+        if (now == intervalMs) WriteOutcome.Kept(value) else WriteOutcome.Changed(value)
+    }
+
+    private suspend fun readIntervalLocked(timelapseMode: Int): Int? {
+        val link = channel() ?: return null
+        val reply = link.request(
+            CameraOptionCodec.CMD_GET_TIMELAPSE_OPTIONS,
+            CameraOptionCodec.getTimelapseOptionsRequest(timelapseMode)
+        ) ?: return null
+        if (!reply.isOk) return null
+        return CameraOptionCodec.parseTimelapseIntervalReply(reply.body)
+    }
+
     // Settings when functionMode is null, shooting parameters of that mode otherwise
     private suspend fun readLocked(specs: List<ParameterSpec>, functionMode: Int?): Map<ParameterSpec, CameraValue>? {
         if (specs.isEmpty()) return emptyMap()
