@@ -84,22 +84,6 @@ internal fun ChoiceSettingRow(
             contentDescription = "$title, ${if (isBusy) "changing" else value}"
             stateDescription = if (expanded) "Expanded" else "Collapsed"
         },
-        trailingContent = {
-            if (isBusy) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(18.dp),
-                    strokeWidth = 2.dp
-                )
-            } else {
-                Text(
-                    text = value,
-                    style = MaterialTheme.typography.bodyMedium.merge(TabularFigures),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-        },
         supportingContent = if (!hasChoicesLine) null else {
             {
                 AnimatedVisibility(
@@ -128,7 +112,35 @@ internal fun ChoiceSettingRow(
             }
         }
     ) {
-        Text(text = title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        // The value sits on the title's line, not in the trailing slot: a trailing slot keeps
+        // its column for the whole height of the item, which cut the line of choices short of
+        // the card's edge and moved the title and value up when the choices opened.
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = title,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            if (isBusy) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(18.dp),
+                    strokeWidth = 2.dp
+                )
+            } else {
+                Text(
+                    text = value,
+                    style = MaterialTheme.typography.bodyMedium.merge(TabularFigures),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
     }
 }
 
