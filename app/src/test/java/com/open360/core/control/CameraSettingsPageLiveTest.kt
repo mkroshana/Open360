@@ -11,6 +11,7 @@ import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Assume
 import org.junit.Test
 
@@ -42,6 +43,9 @@ class CameraSettingsPageLiveTest {
                 assertFalse("the page was not read", page.failed)
                 println(page.rows.joinToString { "${it.setting.title} = ${it.value}" + if (it.selected < 0) " (not offered)" else "" })
                 assertEquals(CameraSetting.entries, page.rows.map { it.setting })
+                // The serial number is the owner's, so only its length is printed
+                println(page.info.joinToString { if (it.label == "Serial Number") "Serial Number = (${it.value.length} characters)" else "${it.label} = ${it.value}" })
+                assertTrue(page.info.map { it.label }.containsAll(listOf("Model", "Serial Number", "Firmware", "Bluetooth Firmware")))
 
                 for (setting in CameraSetting.entries) {
                     val start = page.rows.first { it.setting == setting }

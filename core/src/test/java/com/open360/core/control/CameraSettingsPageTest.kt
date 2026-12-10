@@ -24,6 +24,8 @@ class CameraSettingsPageTest {
         override val maxReplyBodyBytes: Int? = null
         val commands = ArrayList<Int>()
         val options = HashMap<Int, Long>()
+        val texts = HashMap<Int, String>()
+        val asked = ArrayList<List<Long>>()
         val replaced = HashMap<Pair<Int, Long>, Long>()
         var silent = false
         var setStatus = 200
@@ -36,12 +38,15 @@ class CameraSettingsPageTest {
             val types = ProtoReader.repeatedVarints(request, 1)!!
             return when (commandCode) {
                 CameraOptionCodec.CMD_GET_OPTIONS -> {
+                    asked.add(types)
                     val reply = ProtoWriter()
                     val values = ProtoWriter()
                     for (type in types) {
-                        val value = options[type.toInt()] ?: continue
+                        val text = texts[type.toInt()]
+                        val value = options[type.toInt()]
+                        if (text == null && value == null) continue
                         reply.varint(1, type)
-                        values.varint(type.toInt(), value)
+                        if (text != null) values.bytes(type.toInt(), text.toByteArray()) else values.varint(type.toInt(), value!!)
                     }
                     CameraReply(200, reply.bytes(2, values.toByteArray()).toByteArray())
                 }
@@ -235,6 +240,66 @@ class CameraSettingsPageTest {
         advanceUntilIdle()
         // The page stays empty: the cancelled change reports nothing
         assertEquals(CameraSettingsPageState(), controller.state.value)
+    }
+
+    @Test
+    fun theCameraDescribesItself() = runTest {
+        val o = CameraOptions
+        val camera = cameraAsFound().apply {
+            texts[o.CAMERA_TYPE.type] = "Insta360 GO 3S"
+            texts[o.SERIAL_NUMBER.type] = "IATEST0000001"
+            texts[o.FIRMWARE_REVISION.type] = "v9.0.59"
+            texts[o.OTA_PKG_VERSION.type] = "v1.3.59"
+            texts[o.BLE_VERSION.type] = "v8.0.4.11"
+            // Out of its pod the camera gives the pod's versions empty
+            texts[o.BOX_VERSION.type] = ""
+            texts[o.BOX_OTA_PKG_VERSION.type] = ""
+            texts[o.BOX_BT_VERSION.type] = ""
+            options[o.ACTIVATE_TIME.type] = 1_791_644_140_000
+        }
+        val controller = CameraSettingsPageController(CameraSettingsClient { camera }, this)
+        controller.load()
+        advanceUntilIdle()
+
+        assertEquals(
+            listOf("Model", "Serial Number", "Firmware", "Update Package", "Bluetooth Firmware", "Activated"),
+            controller.state.value.info.map { it.label }
+        )
+        assertEquals("v9.0.59", controller.state.value.info.first { it.label == "Firmware" }.value)
+        assertEquals(3, controller.state.value.rows.size)
+
+        // A change reads the settings again and leaves what the camera said about itself
+        camera.asked.clear()
+        controller.choose(CameraSetting.INDICATOR_LIGHT, 0)
+        advanceUntilIdle()
+        assertEquals(6, controller.state.value.info.size)
+        assertTrue(camera.asked.none { o.SERIAL_NUMBER.type.toLong() in it })
+    }
+
+    @Test
+    fun infoLinesAreWordedFromWhatTheCameraGave() {
+        val o = CameraOptions
+        val utc = java.time.ZoneId.of("UTC")
+        val lines = CameraInfoLines.lines(
+            mapOf(
+                o.FIRMWARE_REVISION to CameraValue.Text("v9.0.59"),
+                o.BOX_VERSION to CameraValue.Text("v1.2.3"),
+                o.BOX_BT_VERSION to CameraValue.Text("  "),
+                o.ACTIVATE_TIME to CameraValue.Number(1_791_644_140_000)
+            ),
+            utc
+        )
+        assertEquals(
+            listOf(
+                CameraInfoLine("Firmware", "v9.0.59"),
+                CameraInfoLine("Action Pod Firmware", "v1.2.3"),
+                CameraInfoLine("Activated", "10 Oct 2026")
+            ),
+            lines
+        )
+        // Never activated, and nothing given
+        assertTrue(CameraInfoLines.lines(mapOf(o.ACTIVATE_TIME to CameraValue.Number(0)), utc).isEmpty())
+        assertTrue(CameraInfoLines.lines(emptyMap(), utc).isEmpty())
     }
 
     @Test

@@ -632,6 +632,29 @@ private fun CameraSettingsSection(
                 }
             }
         }
+        if (state.info.isNotEmpty()) {
+            // With this column's own spacing, the gap the screen leaves between sections
+            Spacer(Modifier.height(8.dp))
+            SettingsSection("About This Camera") {
+                state.info.forEachIndexed { index, line ->
+                    SegmentedListItem(
+                        shapes = ListItemDefaults.segmentedShapes(index = index, count = state.info.size),
+                        colors = settingsSegmentColors(),
+                        trailingContent = {
+                            Text(
+                                text = line.value,
+                                style = MaterialTheme.typography.bodyMedium.merge(TabularFigures),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    ) {
+                        Text(line.label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+        }
     }
 }
 
