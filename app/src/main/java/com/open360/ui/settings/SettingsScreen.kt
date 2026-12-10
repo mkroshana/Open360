@@ -103,7 +103,9 @@ fun SettingsScreen(
     cameraSettingsEnabled: Boolean = true,
     onChooseCameraSetting: (CameraSetting, Int) -> Unit = { _, _ -> },
     onRetryCameraSettings: () -> Unit = {},
-    onDismissCameraNotice: () -> Unit = {}
+    onDismissCameraNotice: () -> Unit = {},
+    // Insta360's page for the camera's firmware, null for a camera it has none for
+    firmwarePage: String? = null
 ) {
     var serialDialogOpen by remember { mutableStateOf(false) }
     var aboutDialogOpen by remember { mutableStateOf(false) }
@@ -123,7 +125,8 @@ fun SettingsScreen(
                     enabled = cameraSettingsEnabled,
                     onChoose = onChooseCameraSetting,
                     onRetry = onRetryCameraSettings,
-                    onDismissNotice = onDismissCameraNotice
+                    onDismissNotice = onDismissCameraNotice,
+                    firmwarePage = firmwarePage
                 )
             }
 
@@ -533,9 +536,11 @@ private fun CameraSettingsSection(
     enabled: Boolean,
     onChoose: (CameraSetting, Int) -> Unit,
     onRetry: () -> Unit,
-    onDismissNotice: () -> Unit
+    onDismissNotice: () -> Unit,
+    firmwarePage: String?
 ) {
     var expanded by remember { mutableStateOf<CameraSetting?>(null) }
+    val uriHandler = LocalUriHandler.current
     // The rows are replaced after every change, so the open row is kept by its setting
     LaunchedEffect(state.rows, state.loading) {
         val open = expanded
@@ -636,9 +641,10 @@ private fun CameraSettingsSection(
             // With this column's own spacing, the gap the screen leaves between sections
             Spacer(Modifier.height(8.dp))
             SettingsSection("About This Camera") {
+                val infoCount = state.info.size + if (firmwarePage != null) 1 else 0
                 state.info.forEachIndexed { index, line ->
                     SegmentedListItem(
-                        shapes = ListItemDefaults.segmentedShapes(index = index, count = state.info.size),
+                        shapes = ListItemDefaults.segmentedShapes(index = index, count = infoCount),
                         colors = settingsSegmentColors(),
                         trailingContent = {
                             Text(
@@ -652,6 +658,15 @@ private fun CameraSettingsSection(
                     ) {
                         Text(line.label, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
+                }
+                if (firmwarePage != null) {
+                    // The browser asks Insta360, not the app, which makes no internet requests
+                    SettingsRow(
+                        title = "Firmware Releases",
+                        detail = "Opens Insta360's page in your browser. Compare its newest version with Firmware above.",
+                        shapes = ListItemDefaults.segmentedShapes(index = state.info.size, count = infoCount),
+                        onClick = { runCatching { uriHandler.openUri(firmwarePage) } }
+                    )
                 }
             }
         }

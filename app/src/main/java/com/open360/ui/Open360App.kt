@@ -53,6 +53,7 @@ import com.open360.core.control.ShootingSettingsController
 import com.open360.core.control.TransportCommandChannel
 import com.open360.core.model.CameraTransportMode
 import com.open360.core.model.CaptureMode
+import com.open360.core.firmware.FirmwareListing
 import com.open360.core.model.Insta360CameraModel
 import com.open360.core.usb.CameraUsbClient
 import com.open360.core.watch.WatchCompanionInstaller
@@ -698,7 +699,8 @@ fun Open360App(
                             cameraSettingsEnabled = !effectiveRecording,
                             onChooseCameraSetting = cameraSettingsController::choose,
                             onRetryCameraSettings = cameraSettingsController::load,
-                            onDismissCameraNotice = cameraSettingsController::dismissNotice
+                            onDismissCameraNotice = cameraSettingsController::dismissNotice,
+                            firmwarePage = resolvedModel?.let(FirmwareListing::downloadPage)
                         )
                     }
                 }

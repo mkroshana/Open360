@@ -262,10 +262,13 @@ class CameraSettingsPageTest {
         advanceUntilIdle()
 
         assertEquals(
-            listOf("Model", "Serial Number", "Firmware", "Update Package", "Bluetooth Firmware", "Activated"),
+            listOf("Model", "Serial Number", "Firmware", "Camera Software", "Bluetooth Firmware", "Activated"),
             controller.state.value.info.map { it.label }
         )
-        assertEquals("v9.0.59", controller.state.value.info.first { it.label == "Firmware" }.value)
+        // The firmware version is the one Insta360 numbers its releases by
+        assertEquals("v1.3.59", controller.state.value.info.first { it.label == "Firmware" }.value)
+        assertEquals("v9.0.59", controller.state.value.info.first { it.label == "Camera Software" }.value)
+        assertEquals("v1.3.59", controller.state.value.firmware)
         assertEquals(3, controller.state.value.rows.size)
 
         // A change reads the settings again and leaves what the camera said about itself
@@ -291,7 +294,7 @@ class CameraSettingsPageTest {
         )
         assertEquals(
             listOf(
-                CameraInfoLine("Firmware", "v9.0.59"),
+                CameraInfoLine("Camera Software", "v9.0.59"),
                 CameraInfoLine("Action Pod Firmware", "v1.2.3"),
                 CameraInfoLine("Activated", "10 Oct 2026")
             ),

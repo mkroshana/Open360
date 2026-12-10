@@ -59,6 +59,8 @@ data class CameraInfoLine(val label: String, val value: String)
 data class CameraSettingsPageState(
     val rows: List<CameraSettingRow> = emptyList(),
     val info: List<CameraInfoLine> = emptyList(),
+    // The camera's firmware version as Insta360 numbers firmware, null when it gave none
+    val firmware: String? = null,
     val loading: Boolean = false,
     val failed: Boolean = false,
     val busy: CameraSetting? = null,
@@ -110,6 +112,14 @@ object CameraInfoLines {
 
     private val day = DateTimeFormatter.ofPattern("d MMM yyyy", Locale.US)
 
+    /**
+     * The firmware version as Insta360 numbers its releases, which the camera gives as its
+     * update package's (v1.3.59 on a GO 3S whose own software says v9.0.59: Insta360 lists
+     * firmware 1.3.59 as holding camera v9.0.59). Null when the camera gave none.
+     */
+    fun firmware(values: Map<ParameterSpec, CameraValue>): String? =
+        (values[CameraOptions.OTA_PKG_VERSION] as? CameraValue.Text)?.value?.trim()?.takeIf { it.isNotEmpty() }
+
     /** A fact the camera left out or left empty has no line. [zone] is where the date is read. */
     fun lines(values: Map<ParameterSpec, CameraValue>, zone: ZoneId = ZoneId.systemDefault()): List<CameraInfoLine> {
         fun text(spec: ParameterSpec): String? = (values[spec] as? CameraValue.Text)?.value?.trim()?.takeIf { it.isNotEmpty() }
@@ -119,8 +129,8 @@ object CameraInfoLines {
             }
             add("Model", text(CameraOptions.CAMERA_TYPE))
             add("Serial Number", text(CameraOptions.SERIAL_NUMBER))
-            add("Firmware", text(CameraOptions.FIRMWARE_REVISION))
-            add("Update Package", text(CameraOptions.OTA_PKG_VERSION))
+            add("Firmware", firmware(values))
+            add("Camera Software", text(CameraOptions.FIRMWARE_REVISION))
             add("Bluetooth Firmware", text(CameraOptions.BLE_VERSION))
             add("Action Pod Firmware", text(CameraOptions.BOX_VERSION))
             add("Action Pod Update Package", text(CameraOptions.BOX_OTA_PKG_VERSION))
@@ -156,7 +166,12 @@ class CameraSettingsPageController(
             val read = client.readOptions(specs + CameraInfoLines.specs)
             _state.update {
                 if (read == null) it.copy(loading = false, failed = true)
-                else it.copy(loading = false, rows = CameraSettingRows.rows(read), info = CameraInfoLines.lines(read))
+                else it.copy(
+                    loading = false,
+                    rows = CameraSettingRows.rows(read),
+                    info = CameraInfoLines.lines(read),
+                    firmware = CameraInfoLines.firmware(read)
+                )
             }
         }
     }
