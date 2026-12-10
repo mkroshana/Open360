@@ -89,11 +89,12 @@ fun UnifiedRecordingBar(
     onShutterClick: () -> Unit,
     modifier: Modifier = Modifier,
     canOpenShootingSettings: Boolean = false,
-    onOpenShootingSettings: () -> Unit = {}
+    onOpenShootingSettings: () -> Unit = {},
+    countdownSeconds: Int? = null
 ) {
     val haptic = LocalHapticFeedback.current
     val reducedMotion = rememberReducedMotion()
-    val modeLocked = isRecording || isStarting || isStopping || isTakingPhoto
+    val modeLocked = isRecording || isStarting || isStopping || isTakingPhoto || countdownSeconds != null
     val shownMode = cameraMode?.takeIf { it.isPhoto == (currentMode == CaptureMode.PHOTO) }
     val activeModeName = recordingModeName ?: shownMode?.label ?: currentMode.displayName
     val shutterEnabled = isConnected && !isAsleep && !isMovingLink
@@ -107,7 +108,7 @@ fun UnifiedRecordingBar(
         label = "barRecordingAlpha"
     )
 
-    val shootingSettingsShown = canOpenShootingSettings && !isRecording
+    val shootingSettingsShown = canOpenShootingSettings && !isRecording && countdownSeconds == null
     val settingsAlpha by animateFloatAsState(
         targetValue = if (shootingSettingsShown) 1f else 0f,
         animationSpec = tween(if (reducedMotion) 120 else 150, easing = EaseOutCubic),
@@ -346,6 +347,7 @@ fun UnifiedRecordingBar(
                     isStopping = isStopping,
                     enabled = shutterEnabled,
                     size = 68.dp,
+                    countdownSeconds = countdownSeconds,
                     onClick = {
                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                         onShutterClick()

@@ -79,7 +79,10 @@ fun LiveViewScreen(
     cameraViewModel: CameraViewModel,
     liveViewViewModel: LiveViewViewModel,
     modifier: Modifier = Modifier,
-    directState: DirectConnectionState = DirectConnectionState()
+    directState: DirectConnectionState = DirectConnectionState(),
+    aids: PreviewAidsUi = PreviewAidsUi(),
+    onToggleGrid: () -> Unit = {},
+    onZoom: (Int) -> Unit = {}
 ) {
     val cameraState by cameraViewModel.uiState.collectAsState()
     val liveState by liveViewViewModel.uiState.collectAsState()
@@ -102,6 +105,8 @@ fun LiveViewScreen(
     } else {
         "${resolvedModel?.shortName ?: "Camera"} • 640p Preview"
     }
+    // The mode's shooting settings when the camera has given them, else what the stream is doing
+    val toolbarSummary = aids.settingsLine ?: streamSummary
 
     if (isLandscape && isStreamingOrConnecting) {
         Row(
@@ -120,6 +125,7 @@ fun LiveViewScreen(
                 onOpenFullscreen = { liveViewViewModel.openFullscreen() },
                 onSurfaceAvailable = { liveViewViewModel.attachSurface(it) },
                 onSurfaceDestroyed = { liveViewViewModel.detachSurface(it) },
+                aids = aids,
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxHeight()
@@ -142,7 +148,7 @@ fun LiveViewScreen(
                         )
                     } else {
                         Text(
-                            text = streamSummary,
+                            text = toolbarSummary,
                             style = MaterialTheme.typography.labelMedium.merge(TabularFigures),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             textAlign = TextAlign.Center,
@@ -150,6 +156,11 @@ fun LiveViewScreen(
                             overflow = TextOverflow.Ellipsis
                         )
                     }
+                    PreviewAidsRow(
+                        aids = aids,
+                        onToggleGrid = onToggleGrid,
+                        onZoom = onZoom
+                    )
                     LiveViewStreamActions(
                         onOpenFullscreen = { liveViewViewModel.openFullscreen() },
                         onStop = { liveViewViewModel.stopLiveView() }
@@ -173,6 +184,7 @@ fun LiveViewScreen(
                 onOpenFullscreen = { liveViewViewModel.openFullscreen() },
                 onSurfaceAvailable = { liveViewViewModel.attachSurface(it) },
                 onSurfaceDestroyed = { liveViewViewModel.detachSurface(it) },
+                aids = aids,
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
@@ -184,56 +196,66 @@ fun LiveViewScreen(
                 color = MaterialTheme.colorScheme.surfaceContainer,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Box(modifier = Modifier.weight(1f)) {
-                        if (canSelectResolution) {
-                            PreviewResolutionSelector(
-                                selected = liveState.resolution,
-                                onSelect = { liveViewViewModel.selectResolution(it) }
+                Column {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Box(modifier = Modifier.weight(1f)) {
+                            if (canSelectResolution) {
+                                PreviewResolutionSelector(
+                                    selected = liveState.resolution,
+                                    onSelect = { liveViewViewModel.selectResolution(it) }
+                                )
+                            } else {
+                                Text(
+                                    text = toolbarSummary,
+                                    style = MaterialTheme.typography.labelMedium.merge(TabularFigures),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(horizontal = 4.dp)
+                                )
+                            }
+                        }
+
+                        if (isStreamingOrConnecting) {
+                            LiveViewStreamActions(
+                                onOpenFullscreen = { liveViewViewModel.openFullscreen() },
+                                onStop = { liveViewViewModel.stopLiveView() }
                             )
                         } else {
-                            Text(
-                                text = streamSummary,
-                                style = MaterialTheme.typography.labelMedium.merge(TabularFigures),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(horizontal = 4.dp)
-                            )
+                            OutlinedButton(
+                                onClick = { liveViewViewModel.openWifiSettings(context) },
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                shapes = ButtonDefaults.shapes(),
+                                modifier = Modifier.heightIn(min = 36.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Wifi,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    text = "Wi-Fi",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
                         }
                     }
-
                     if (isStreamingOrConnecting) {
-                        LiveViewStreamActions(
-                            onOpenFullscreen = { liveViewViewModel.openFullscreen() },
-                            onStop = { liveViewViewModel.stopLiveView() }
+                        PreviewAidsRow(
+                            aids = aids,
+                            onToggleGrid = onToggleGrid,
+                            onZoom = onZoom,
+                            modifier = Modifier.padding(horizontal = 12.dp)
                         )
-                    } else {
-                        OutlinedButton(
-                            onClick = { liveViewViewModel.openWifiSettings(context) },
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                            shapes = ButtonDefaults.shapes(),
-                            modifier = Modifier.heightIn(min = 36.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Wifi,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text(
-                                text = "Wi-Fi",
-                                style = MaterialTheme.typography.labelMedium,
-                                maxLines = 1,
-                                softWrap = false
-                            )
-                        }
                     }
                 }
             }
@@ -294,6 +316,7 @@ private fun LiveViewViewport(
     onOpenFullscreen: () -> Unit,
     onSurfaceAvailable: (Surface) -> Unit,
     onSurfaceDestroyed: (Surface) -> Unit,
+    aids: PreviewAidsUi,
     modifier: Modifier = Modifier
 ) {
     Box(
@@ -432,6 +455,11 @@ private fun LiveViewViewport(
                                     rotationDegrees = liveState.rotationDegrees
                                 )
                             }
+
+                            if (aids.gridOn && liveState.hasFirstFrame) {
+                                PreviewGrid()
+                            }
+                            aids.countdownSeconds?.let { PreviewCountdownNumeral(seconds = it) }
 
                             if (!liveState.hasFirstFrame) {
                                 Column(

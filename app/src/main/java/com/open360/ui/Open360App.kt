@@ -25,6 +25,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
@@ -44,7 +45,10 @@ import com.open360.core.connection.ConnectionSettings
 import com.open360.core.connection.DirectCameraControlBridge
 import com.open360.core.control.CameraSettingsClient
 import com.open360.core.control.CameraSettingsPageController
+import com.open360.core.control.CameraZoomController
 import com.open360.core.control.ShootingMenus
+import com.open360.core.control.ShootingSummary
+import com.open360.core.control.ShutterCountdown
 import com.open360.core.control.ShootingSettingsController
 import com.open360.core.control.TransportCommandChannel
 import com.open360.core.model.CameraTransportMode
@@ -69,10 +73,14 @@ import com.open360.ui.liveview.LiveViewFullscreenDialog
 import com.open360.ui.liveview.LiveViewScreen
 import com.open360.ui.liveview.LiveViewStatus
 import com.open360.ui.liveview.LiveViewViewModel
+import com.open360.ui.liveview.PreviewAidPreferences
+import com.open360.ui.liveview.PreviewAidsUi
+import com.open360.ui.liveview.selfTimerApplies
 import com.open360.ui.permissions.PermissionDisclosureDialog
 import com.open360.ui.settings.AddSensorDialog
 import com.open360.ui.settings.SettingsScreen
 import com.open360.ui.theme.AppThemeMode
+import kotlinx.coroutines.delay
 
 enum class MainNavTab(val title: String) {
     REMOTE("Remote"),
@@ -218,6 +226,7 @@ fun Open360App(
     }
     val cameraSettingsAvailable = resolvedModel == Insta360CameraModel.GO_3S && isReady &&
         !uiState.linkedThroughPeer
+    val previewAidsAvailable = cameraSettingsAvailable
     val settingsTabSelected = currentTab == MainNavTab.SETTINGS
     LaunchedEffect(cameraSettingsAvailable, settingsTabSelected) {
         if (cameraSettingsAvailable && settingsTabSelected) {
@@ -262,6 +271,85 @@ fun Open360App(
         } else {
             cameraViewModel.onShutterClicked()
         }
+    }
+
+    // Preview aids: zoom, the settings line, grid and the self-timer. They follow the Live View
+    // tab or the fullscreen preview, and only a GO 3S linked from this phone has them.
+    val liveViewShown = currentTab == MainNavTab.LIVE_VIEW || liveViewState.isFullscreen
+    val zoomController = remember(cameraViewModel, directBridge) {
+        CameraZoomController(cameraSettingsClient, shootingScope)
+    }
+    // One zoom is kept for the video modes and another for the photo modes, so read it again
+    // whenever the mode changes
+    LaunchedEffect(previewAidsAvailable, liveViewShown, effectiveCameraMode) {
+        if (previewAidsAvailable && liveViewShown) zoomController.load() else zoomController.close()
+    }
+    val zoomState by zoomController.state.collectAsState()
+    LaunchedEffect(zoomState.notice) {
+        if (zoomState.notice != null) {
+            delay(5000)
+            zoomController.dismissNotice()
+        }
+    }
+    // Reads the mode's settings for the line under the picture; its own controller, so the
+    // sheet's is left alone, and read again each time the sheet closes
+    val previewSettingsController = remember(cameraViewModel, directBridge) {
+        ShootingSettingsController(cameraSettingsClient, shootingScope)
+    }
+    LaunchedEffect(previewAidsAvailable, liveViewShown, shootingSheetShown, effectiveCameraMode, shootingMenu) {
+        val mode = effectiveCameraMode
+        if (previewAidsAvailable && liveViewShown && !shootingSheetShown && mode != null && shootingMenu != null) {
+            previewSettingsController.open(mode, shootingMenu)
+        } else {
+            previewSettingsController.close()
+        }
+    }
+    val previewSettingsState by previewSettingsController.state.collectAsState()
+
+    val aidPreferences = remember(context) { PreviewAidPreferences(context.applicationContext) }
+    var gridOn by remember { mutableStateOf(aidPreferences.gridEnabled) }
+    var selfTimerSeconds by remember { mutableIntStateOf(aidPreferences.selfTimerSeconds) }
+    val shutterCountdown = remember(shootingScope) { ShutterCountdown(shootingScope) }
+    val countdownSeconds by shutterCountdown.secondsLeft.collectAsState()
+    val latestShutterClick by rememberUpdatedState(handleShutterClick)
+    val shutterBusy = effectiveRecording || effectiveIsStarting || effectiveIsStopping || effectiveIsTakingPhoto
+    val shutterUsable = effectiveConnected && !(isAsleep && !directState.isConnected) && uiState.linkMove == null
+    val inPhotoMode = effectiveCameraMode?.isPhoto == true
+    // The countdown ends when the camera cannot take the photo any more, when its mode changes
+    // and when something else starts a capture
+    LaunchedEffect(isReady, shutterUsable, effectiveCameraMode, shutterBusy) {
+        shutterCountdown.cancel()
+    }
+    DisposableEffect(shutterCountdown) {
+        onDispose { shutterCountdown.cancel() }
+    }
+    val handleTimedShutterClick: () -> Unit = {
+        if (shutterCountdown.isCounting) {
+            shutterCountdown.cancel()
+        } else if (selfTimerApplies(
+                seconds = if (previewAidsAvailable) selfTimerSeconds else 0,
+                isPhotoMode = inPhotoMode,
+                isBusy = shutterBusy,
+                shutterEnabled = shutterUsable
+            )
+        ) {
+            shutterCountdown.start(selfTimerSeconds) { latestShutterClick() }
+        } else {
+            handleShutterClick()
+        }
+    }
+    val previewAids = PreviewAidsUi(
+        gridOn = gridOn,
+        zoom = zoomState.zoom,
+        zoomBusy = zoomState.busy,
+        zoomEnabled = !shutterBusy,
+        zoomNotice = zoomState.notice,
+        settingsLine = ShootingSummary.line(previewSettingsState.rows),
+        countdownSeconds = countdownSeconds
+    )
+    val toggleGrid: () -> Unit = {
+        gridOn = !gridOn
+        aidPreferences.gridEnabled = gridOn
     }
 
     val handleModeSelected: (CaptureMode) -> Unit = { mode ->
@@ -417,9 +505,10 @@ fun Open360App(
                     cameraMode = effectiveCameraMode,
                     onModeSelected = handleModeSelected,
                     onCameraModeSelected = handleCameraModeSelected,
-                    onShutterClick = handleShutterClick,
+                    onShutterClick = handleTimedShutterClick,
                     canOpenShootingSettings = canOpenShootingSettings,
-                    onOpenShootingSettings = { shootingSheetOpen = true }
+                    onOpenShootingSettings = { shootingSheetOpen = true },
+                    countdownSeconds = countdownSeconds
                 )
                 HorizontalDivider(
                     thickness = 1.dp,
@@ -538,7 +627,10 @@ fun Open360App(
                         LiveViewScreen(
                             cameraViewModel = cameraViewModel,
                             liveViewViewModel = liveViewViewModel,
-                            directState = directState
+                            directState = directState,
+                            aids = previewAids,
+                            onToggleGrid = toggleGrid,
+                            onZoom = zoomController::choose
                         )
                     }
                 }
@@ -673,12 +765,15 @@ fun Open360App(
             onSelectResolution = { liveViewViewModel.selectResolution(it) },
             onRetry = { liveViewViewModel.startLiveView() },
             onOpenWifiSettings = { liveViewViewModel.openWifiSettings(context) },
-            onShutterClick = handleShutterClick,
+            onShutterClick = handleTimedShutterClick,
             onSurfaceAvailable = { liveViewViewModel.attachSurface(it) },
             onSurfaceDestroyed = { liveViewViewModel.detachSurface(it) },
             onDismiss = { liveViewViewModel.closeFullscreen() },
             canSelectResolution = (resolvedModel?.supportsVariableLivePreviewResolution
-                ?: liveViewState.supportsResolutionSelection) && !liveViewState.resolutionLockedByCamera
+                ?: liveViewState.supportsResolutionSelection) && !liveViewState.resolutionLockedByCamera,
+            aids = previewAids,
+            onToggleGrid = toggleGrid,
+            onZoom = zoomController::choose
         )
     }
 
@@ -693,6 +788,11 @@ fun Open360App(
             onDismiss = {
                 shootingSheetOpen = false
                 shootingController.close()
+            },
+            selfTimerSeconds = if (inPhotoMode) selfTimerSeconds else null,
+            onSelfTimer = { seconds ->
+                selfTimerSeconds = seconds
+                aidPreferences.selfTimerSeconds = seconds
             }
         )
     }

@@ -19,8 +19,10 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -47,6 +49,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.BatteryChargingFull
 import androidx.compose.material.icons.filled.BatteryFull
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -66,16 +69,24 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onLongClick
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -293,13 +304,16 @@ fun LiveViewFullscreenDialog(
     cameraMode: CameraMode? = CameraMode.fromCaptureMode(currentMode),
     onCameraModeSelected: (CameraMode) -> Unit = {},
     canSelectMode: Boolean = !isRecording && !isStarting && !isStopping && !isTakingPhoto,
-    canSelectResolution: Boolean = state.supportsResolutionSelection && !state.resolutionLockedByCamera
+    canSelectResolution: Boolean = state.supportsResolutionSelection && !state.resolutionLockedByCamera,
+    aids: PreviewAidsUi = PreviewAidsUi(),
+    onToggleGrid: () -> Unit = {},
+    onZoom: (Int) -> Unit = {}
 ) {
     val context = LocalContext.current
     val activity = remember(context) { context.findActivity() }
     val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     val shutterEnabled = isConnected && !isAsleep && !isMovingLink
-    val modeLocked = isRecording || isStarting || isStopping || isTakingPhoto
+    val modeLocked = isRecording || isStarting || isStopping || isTakingPhoto || aids.countdownSeconds != null
     val modeEnabled = canSelectMode && shutterEnabled && !modeLocked
     val shownMode = cameraMode?.takeIf { it.isPhoto == (currentMode == CaptureMode.PHOTO) }
     val showSubModeStrip = cameraMode != null && !isRecording
@@ -326,16 +340,20 @@ fun LiveViewFullscreenDialog(
     }
 
     var hudUserVisible by remember { mutableStateOf(true) }
-    val showHud = hudUserVisible || !state.hasFirstFrame || state.status == LiveViewStatus.ERROR || isRecording
+    // Touch lock: the HUD is gone, taps and Back do nothing, and only the unlock pill answers
+    var locked by rememberSaveable { mutableStateOf(false) }
+    val haptic = LocalHapticFeedback.current
+    val showHud = !locked &&
+        (hudUserVisible || !state.hasFirstFrame || state.status == LiveViewStatus.ERROR || isRecording)
     val reducedMotion = rememberReducedMotion()
     val enterMs = if (reducedMotion) 150 else 180
     val exitMs = 120
 
     Dialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!locked) onDismiss() },
         properties = DialogProperties(
             usePlatformDefaultWidth = false,
-            dismissOnBackPress = true,
+            dismissOnBackPress = !locked,
             decorFitsSystemWindows = false
         )
     ) {
@@ -348,21 +366,33 @@ fun LiveViewFullscreenDialog(
                     .fillMaxSize()
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
-                        indication = null
+                        indication = null,
+                        enabled = !locked
                     ) { hudUserVisible = !hudUserVisible },
                 contentAlignment = Alignment.Center
             ) {
                 if (state.status != LiveViewStatus.ERROR) {
-                    LiveVideoSurface(
-                        videoWidth = state.videoWidth,
-                        videoHeight = state.videoHeight,
-                        rotationDegrees = state.rotationDegrees,
-                        onSurfaceAvailable = onSurfaceAvailable,
-                        onSurfaceDestroyed = onSurfaceDestroyed,
+                    // The picture's own box, so the grid lines up with the video
+                    Box(
                         modifier = Modifier
-                            .aspectRatio(aspect, matchHeightConstraintsFirst = isPortraitStream)
-                    )
+                            .aspectRatio(aspect, matchHeightConstraintsFirst = isPortraitStream),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        LiveVideoSurface(
+                            videoWidth = state.videoWidth,
+                            videoHeight = state.videoHeight,
+                            rotationDegrees = state.rotationDegrees,
+                            onSurfaceAvailable = onSurfaceAvailable,
+                            onSurfaceDestroyed = onSurfaceDestroyed,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                        if (aids.gridOn && state.hasFirstFrame) {
+                            PreviewGrid()
+                        }
+                    }
                 }
+
+                aids.countdownSeconds?.let { PreviewCountdownNumeral(seconds = it) }
 
                 if (!state.hasFirstFrame && state.status != LiveViewStatus.ERROR) {
                     Column(
@@ -408,6 +438,30 @@ fun LiveViewFullscreenDialog(
                     }
                 }
 
+                if (locked) {
+                    if (isRecording) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .statusBarsPadding()
+                                .displayCutoutPadding()
+                                .padding(top = 12.dp)
+                        ) {
+                            FullscreenRecordingBadge(durationSeconds = recordingDurationSeconds)
+                        }
+                    }
+                    TouchLockPill(
+                        onUnlock = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            locked = false
+                        },
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .navigationBarsPadding()
+                            .padding(bottom = 24.dp)
+                    )
+                }
+
                 // Top translucent HUD bar (uncluttered: back, title + telemetry, battery, stop)
                 AnimatedVisibility(
                     visible = showHud,
@@ -451,7 +505,7 @@ fun LiveViewFullscreenDialog(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = formatStreamMetrics(state),
+                                text = aids.settingsLine ?: formatStreamMetrics(state),
                                 style = MaterialTheme.typography.labelSmall.merge(TabularFigures),
                                 color = Color.LightGray,
                                 maxLines = 1,
@@ -482,6 +536,18 @@ fun LiveViewFullscreenDialog(
                                 )
                             }
                         }
+                        PreviewGridToggle(
+                            gridOn = aids.gridOn,
+                            onToggle = onToggleGrid,
+                            onDark = true
+                        )
+                        IconButton(onClick = { locked = true }) {
+                            Icon(
+                                imageVector = Icons.Default.Lock,
+                                contentDescription = "Lock Touch",
+                                tint = Color.White
+                            )
+                        }
                         IconButton(onClick = onStop) {
                             Icon(
                                 imageVector = Icons.Default.Stop,
@@ -509,32 +575,93 @@ fun LiveViewFullscreenDialog(
                     },
                     modifier = Modifier.align(Alignment.BottomCenter)
                 ) {
-                    if (isLandscape) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .background(Color.Black.copy(alpha = 0.55f))
-                                .navigationBarsPadding()
-                                .displayCutoutPadding()
-                                .padding(horizontal = 20.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            if (canSelectResolution && !isRecording && showSubModeStrip) {
-                                Column(
-                                    modifier = Modifier.weight(1f),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        if (aids.zoom != null) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(Color.Black.copy(alpha = 0.55f))
+                                    .displayCutoutPadding(),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                PreviewZoomChoices(
+                                    zoom = aids.zoom,
+                                    enabled = aids.zoomEnabled && !aids.zoomBusy,
+                                    onZoom = onZoom,
+                                    onDark = true
+                                )
+                            }
+                        }
+                        if (isLandscape) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(Color.Black.copy(alpha = 0.55f))
+                                    .navigationBarsPadding()
+                                    .displayCutoutPadding()
+                                    .padding(horizontal = 20.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                if (canSelectResolution && !isRecording && showSubModeStrip) {
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
                                     ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                        ) {
+                                            FullscreenResolutionPills(
+                                                selectedResolution = state.resolution,
+                                                enabled = !isRecording && !isStarting && !isStopping,
+                                                onSelectResolution = onSelectResolution
+                                            )
+                                            PillSegmentedControl(
+                                                options = listOf(
+                                                    PillSegmentOption(
+                                                        label = "Video",
+                                                        drawableRes = Insta360Icons.captureModeDrawableRes(CaptureMode.VIDEO)
+                                                    ),
+                                                    PillSegmentOption(
+                                                        label = "Photo",
+                                                        drawableRes = Insta360Icons.captureModeDrawableRes(CaptureMode.PHOTO)
+                                                    )
+                                                ),
+                                                selectedIndex = if (currentMode == CaptureMode.PHOTO) 1 else 0,
+                                                onSelect = { index ->
+                                                    onModeSelected(if (index == 1) CaptureMode.PHOTO else CaptureMode.VIDEO)
+                                                },
+                                                enabled = modeEnabled,
+                                                role = Role.RadioButton,
+                                                minHeight = 36.dp,
+                                                textStyle = MaterialTheme.typography.labelMedium,
+                                                modifier = Modifier.widthIn(min = 176.dp, max = 200.dp)
+                                            )
+                                        }
+                                        FullscreenSubModeStrip(
+                                            currentMode = currentMode,
+                                            shownMode = shownMode,
+                                            enabled = modeEnabled,
+                                            onCameraModeSelected = onCameraModeSelected,
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                    }
+                                } else {
+                                    if (canSelectResolution) {
                                         FullscreenResolutionPills(
                                             selectedResolution = state.resolution,
                                             enabled = !isRecording && !isStarting && !isStopping,
                                             onSelectResolution = onSelectResolution
                                         )
+                                    }
+
+                                    if (isRecording) {
+                                        Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                                            FullscreenRecordingBadge(durationSeconds = recordingDurationSeconds)
+                                        }
+                                    } else {
                                         PillSegmentedControl(
                                             options = listOf(
                                                 PillSegmentOption(
@@ -554,18 +681,44 @@ fun LiveViewFullscreenDialog(
                                             role = Role.RadioButton,
                                             minHeight = 36.dp,
                                             textStyle = MaterialTheme.typography.labelMedium,
-                                            modifier = Modifier.widthIn(min = 176.dp, max = 200.dp)
+                                            modifier = Modifier.widthIn(min = 176.dp, max = 196.dp)
                                         )
+                                        if (showSubModeStrip) {
+                                            FullscreenSubModeStrip(
+                                                currentMode = currentMode,
+                                                shownMode = shownMode,
+                                                enabled = modeEnabled,
+                                                onCameraModeSelected = onCameraModeSelected,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                        } else {
+                                            Spacer(modifier = Modifier.weight(1f))
+                                        }
                                     }
-                                    FullscreenSubModeStrip(
-                                        currentMode = currentMode,
-                                        shownMode = shownMode,
-                                        enabled = modeEnabled,
-                                        onCameraModeSelected = onCameraModeSelected,
-                                        modifier = Modifier.fillMaxWidth()
-                                    )
                                 }
-                            } else {
+
+                                TactileShutterButton(
+                                    currentMode = currentMode,
+                                    isRecording = isRecording,
+                                    isStarting = isStarting || isTakingPhoto,
+                                    isStopping = isStopping,
+                                    enabled = shutterEnabled,
+                                    size = 56.dp,
+                                    countdownSeconds = aids.countdownSeconds,
+                                    onClick = onShutterClick
+                                )
+                            }
+                        } else {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(Color.Black.copy(alpha = 0.55f))
+                                    .navigationBarsPadding()
+                                    .displayCutoutPadding()
+                                    .padding(horizontal = 20.dp, vertical = 14.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
                                 if (canSelectResolution) {
                                     FullscreenResolutionPills(
                                         selectedResolution = state.resolution,
@@ -575,9 +728,7 @@ fun LiveViewFullscreenDialog(
                                 }
 
                                 if (isRecording) {
-                                    Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-                                        FullscreenRecordingBadge(durationSeconds = recordingDurationSeconds)
-                                    }
+                                    FullscreenRecordingBadge(durationSeconds = recordingDurationSeconds)
                                 } else {
                                     PillSegmentedControl(
                                         options = listOf(
@@ -598,7 +749,9 @@ fun LiveViewFullscreenDialog(
                                         role = Role.RadioButton,
                                         minHeight = 36.dp,
                                         textStyle = MaterialTheme.typography.labelMedium,
-                                        modifier = Modifier.widthIn(min = 176.dp, max = 196.dp)
+                                        modifier = Modifier
+                                            .widthIn(max = 220.dp)
+                                            .fillMaxWidth()
                                     )
                                     if (showSubModeStrip) {
                                         FullscreenSubModeStrip(
@@ -606,93 +759,81 @@ fun LiveViewFullscreenDialog(
                                             shownMode = shownMode,
                                             enabled = modeEnabled,
                                             onCameraModeSelected = onCameraModeSelected,
-                                            modifier = Modifier.weight(1f)
+                                            modifier = Modifier.fillMaxWidth()
                                         )
-                                    } else {
-                                        Spacer(modifier = Modifier.weight(1f))
                                     }
                                 }
-                            }
 
-                            TactileShutterButton(
-                                currentMode = currentMode,
-                                isRecording = isRecording,
-                                isStarting = isStarting || isTakingPhoto,
-                                isStopping = isStopping,
-                                enabled = shutterEnabled,
-                                size = 56.dp,
-                                onClick = onShutterClick
-                            )
-                        }
-                    } else {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .background(Color.Black.copy(alpha = 0.55f))
-                                .navigationBarsPadding()
-                                .displayCutoutPadding()
-                                .padding(horizontal = 20.dp, vertical = 14.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            if (canSelectResolution) {
-                                FullscreenResolutionPills(
-                                    selectedResolution = state.resolution,
-                                    enabled = !isRecording && !isStarting && !isStopping,
-                                    onSelectResolution = onSelectResolution
+                                TactileShutterButton(
+                                    currentMode = currentMode,
+                                    isRecording = isRecording,
+                                    isStarting = isStarting || isTakingPhoto,
+                                    isStopping = isStopping,
+                                    enabled = shutterEnabled,
+                                    countdownSeconds = aids.countdownSeconds,
+                                    onClick = onShutterClick
                                 )
                             }
-
-                            if (isRecording) {
-                                FullscreenRecordingBadge(durationSeconds = recordingDurationSeconds)
-                            } else {
-                                PillSegmentedControl(
-                                    options = listOf(
-                                        PillSegmentOption(
-                                            label = "Video",
-                                            drawableRes = Insta360Icons.captureModeDrawableRes(CaptureMode.VIDEO)
-                                        ),
-                                        PillSegmentOption(
-                                            label = "Photo",
-                                            drawableRes = Insta360Icons.captureModeDrawableRes(CaptureMode.PHOTO)
-                                        )
-                                    ),
-                                    selectedIndex = if (currentMode == CaptureMode.PHOTO) 1 else 0,
-                                    onSelect = { index ->
-                                        onModeSelected(if (index == 1) CaptureMode.PHOTO else CaptureMode.VIDEO)
-                                    },
-                                    enabled = modeEnabled,
-                                    role = Role.RadioButton,
-                                    minHeight = 36.dp,
-                                    textStyle = MaterialTheme.typography.labelMedium,
-                                    modifier = Modifier
-                                        .widthIn(max = 220.dp)
-                                        .fillMaxWidth()
-                                )
-                                if (showSubModeStrip) {
-                                    FullscreenSubModeStrip(
-                                        currentMode = currentMode,
-                                        shownMode = shownMode,
-                                        enabled = modeEnabled,
-                                        onCameraModeSelected = onCameraModeSelected,
-                                        modifier = Modifier.fillMaxWidth()
-                                    )
-                                }
-                            }
-
-                            TactileShutterButton(
-                                currentMode = currentMode,
-                                isRecording = isRecording,
-                                isStarting = isStarting || isTakingPhoto,
-                                isStopping = isStopping,
-                                enabled = shutterEnabled,
-                                onClick = onShutterClick
-                            )
                         }
                     }
                 }
             }
         }
+    }
+}
+
+/** The one control left while the touch is locked: press and hold to unlock. */
+@Composable
+private fun TouchLockPill(onUnlock: () -> Unit, modifier: Modifier = Modifier) {
+    val interaction = remember { MutableInteractionSource() }
+    val pressScale by rememberPressScale(interaction, targetScale = 0.97f)
+    val latestUnlock by rememberUpdatedState(onUnlock)
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = modifier
+            .graphicsLayer {
+                scaleX = pressScale
+                scaleY = pressScale
+            }
+            .clip(CircleShape)
+            .background(Color.Black.copy(alpha = 0.5f))
+            .pointerInput(Unit) {
+                detectTapGestures(
+                    onPress = { offset ->
+                        val press = PressInteraction.Press(offset)
+                        interaction.emit(press)
+                        val released = tryAwaitRelease()
+                        interaction.emit(
+                            if (released) PressInteraction.Release(press) else PressInteraction.Cancel(press)
+                        )
+                    },
+                    onLongPress = { latestUnlock() }
+                )
+            }
+            .semantics {
+                role = Role.Button
+                contentDescription = "Hold to unlock"
+                onLongClick(label = "Unlock") {
+                    latestUnlock()
+                    true
+                }
+            }
+            .padding(horizontal = 16.dp, vertical = 10.dp)
+    ) {
+        Icon(
+            imageVector = Icons.Default.Lock,
+            contentDescription = null,
+            tint = Color.White,
+            modifier = Modifier.size(16.dp)
+        )
+        Text(
+            text = "Hold To Unlock",
+            style = MaterialTheme.typography.labelLarge,
+            color = Color.White,
+            maxLines = 1,
+            softWrap = false
+        )
     }
 }
 

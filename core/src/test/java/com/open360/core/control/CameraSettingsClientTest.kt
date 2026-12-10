@@ -282,4 +282,44 @@ class CameraSettingsClientTest {
         assertEquals(WriteOutcome.Invalid, client.writeTimelapseInterval(1, 0))
         assertEquals(before, channel.sent.size)
     }
+
+    @Test
+    fun zoomIsReadAndSetWithAReadAfterwards() = runTest {
+        val channel = FakeChannel()
+        val client = CameraSettingsClient { channel }
+
+        channel.replies.add(ok("0864"))
+        assertEquals(100, client.readZoom())
+        assertEquals(CameraOptionCodec.CMD_GET_ZOOM, channel.sent[0].command)
+        assertEquals(0, channel.sent[0].payload.size)
+
+        // Kept: 1.5x is 150, which the camera reads back
+        channel.replies.addAll(listOf(ok(""), ok("089601")))
+        assertEquals(WriteOutcome.Kept(CameraValue.Number(150)), client.writeZoom(150))
+        assertEquals(CameraOptionCodec.CMD_SET_ZOOM, channel.sent[1].command)
+        assertArrayEquals(hex("089601"), channel.sent[1].payload)
+        assertEquals(CameraOptionCodec.CMD_GET_ZOOM, channel.sent[2].command)
+
+        // Another value read back, refused, no read-back, no answer
+        channel.replies.addAll(listOf(ok(""), ok("0864")))
+        assertEquals(WriteOutcome.Changed(CameraValue.Number(100)), client.writeZoom(200))
+        channel.replies.add(CameraReply(400, ByteArray(0)))
+        assertEquals(WriteOutcome.Refused(400), client.writeZoom(200))
+        channel.replies.addAll(listOf(ok(""), null))
+        assertEquals(WriteOutcome.Unconfirmed, client.writeZoom(200))
+        assertEquals(WriteOutcome.NoAnswer, client.writeZoom(200))
+        assertNull(client.readZoom())
+
+        // Below 1x the camera keeps a value that is not the one sent, so nothing is sent
+        val before = channel.sent.size
+        assertEquals(WriteOutcome.Invalid, client.writeZoom(50))
+        assertEquals(before, channel.sent.size)
+    }
+
+    @Test
+    fun aZoomReplyThatIsEmptyOrMalformedIsNotRead() {
+        assertNull(CameraOptionCodec.parseZoomReply(ByteArray(0)))
+        assertNull(CameraOptionCodec.parseZoomReply(hex("08")))
+        assertEquals(200, CameraOptionCodec.parseZoomReply(hex("08c801")))
+    }
 }

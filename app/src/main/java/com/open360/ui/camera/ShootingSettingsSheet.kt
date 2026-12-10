@@ -36,6 +36,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.open360.core.control.SelfTimer
 import com.open360.core.control.ShootingSetting
 import com.open360.core.control.ShootingSettingsState
 
@@ -52,13 +53,16 @@ fun ShootingSettingsSheet(
     onChoose: (ShootingSetting, Int) -> Unit,
     onRetry: () -> Unit,
     onDismissNotice: () -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    selfTimerSeconds: Int? = null,
+    onSelfTimer: (Int) -> Unit = {}
 ) {
     val sheetState = rememberBottomSheetState(
         initialValue = SheetValue.Hidden,
         enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded)
     )
     var expanded by remember { mutableStateOf<ShootingSetting?>(null) }
+    var timerExpanded by remember { mutableStateOf(false) }
 
     // The rows are replaced after every change, so the open row is kept by its setting and
     // closed only when the camera no longer reports that setting.
@@ -147,6 +151,7 @@ fun ShootingSettingsSheet(
                             .verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)
                     ) {
+                        val groupCount = state.rows.size + if (selfTimerSeconds != null) 1 else 0
                         state.rows.forEachIndexed { index, row ->
                             ChoiceSettingRow(
                                 title = row.setting.title,
@@ -154,14 +159,40 @@ fun ShootingSettingsSheet(
                                 choices = row.choices,
                                 selected = row.selected,
                                 index = index,
-                                count = state.rows.size,
+                                count = groupCount,
                                 expanded = expanded == row.setting,
                                 isBusy = state.busy == row.setting,
                                 choicesEnabled = state.busy == null,
                                 onToggle = {
+                                    timerExpanded = false
                                     expanded = if (expanded == row.setting) null else row.setting
                                 },
                                 onChoose = { choice -> onChoose(row.setting, choice) }
+                            )
+                        }
+                        if (selfTimerSeconds != null) {
+                            // Not a camera setting: counted down by this phone, so never busy
+                            ChoiceSettingRow(
+                                title = "Self-Timer",
+                                value = SelfTimer.label(selfTimerSeconds),
+                                choices = SelfTimer.choices.map(SelfTimer::label),
+                                selected = SelfTimer.choices.indexOf(selfTimerSeconds),
+                                index = state.rows.size,
+                                count = groupCount,
+                                expanded = timerExpanded,
+                                isBusy = false,
+                                choicesEnabled = true,
+                                onToggle = {
+                                    expanded = null
+                                    timerExpanded = !timerExpanded
+                                },
+                                onChoose = { choice -> onSelfTimer(SelfTimer.choices[choice]) }
+                            )
+                            Text(
+                                text = "The self-timer is counted down on this phone.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(start = 4.dp, end = 4.dp, top = 10.dp)
                             )
                         }
                     }

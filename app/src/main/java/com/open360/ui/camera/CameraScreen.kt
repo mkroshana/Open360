@@ -100,7 +100,10 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -1263,7 +1266,8 @@ fun TactileShutterButton(
     enabled: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    size: Dp = 86.dp
+    size: Dp = 86.dp,
+    countdownSeconds: Int? = null
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val reducedMotion = rememberReducedMotion()
@@ -1321,11 +1325,29 @@ fun TactileShutterButton(
                 interactionSource = interactionSource,
                 indication = null,
                 enabled = enabled && !isBusy,
+                onClickLabel = if (countdownSeconds != null) "Cancel" else null,
                 onClick = onClick
-            ),
+            )
+            .semantics {
+                if (countdownSeconds != null) {
+                    contentDescription = "Photo in $countdownSeconds " +
+                        (if (countdownSeconds == 1) "second" else "seconds") + ". Tap to cancel."
+                }
+            },
         contentAlignment = Alignment.Center
     ) {
-        if (isBusy) {
+        if (countdownSeconds != null) {
+            // The seconds left, in place of the usual glyph; the shutter keeps its size and place
+            Text(
+                text = countdownSeconds.toString(),
+                style = MaterialTheme.typography.headlineMedium.merge(TabularFigures),
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                softWrap = false,
+                modifier = Modifier.clearAndSetSemantics {}
+            )
+        } else if (isBusy) {
             LoadingIndicator(
                 modifier = Modifier.size(innerIdleSize),
                 color = if (isVideo) MaterialTheme.statusColors.recording else MaterialTheme.colorScheme.onSurface

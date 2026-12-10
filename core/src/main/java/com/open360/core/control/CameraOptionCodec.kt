@@ -30,6 +30,8 @@ object CameraOptionCodec {
     const val CMD_GET_PHOTOGRAPHY_OPTIONS = 10
     const val CMD_GET_TIMELAPSE_OPTIONS = 17
     const val CMD_SET_TIMELAPSE_OPTIONS = 18
+    const val CMD_SET_ZOOM = 170
+    const val CMD_GET_ZOOM = 171
 
     // Estimated worst-case bytes of a value in a reply, besides its tag. Varints of up to
     // 64 bits take 10 bytes; non-negative enums and sint32 values take 5 at most. Text and
@@ -104,6 +106,19 @@ object CameraOptionCodec {
             .message(1) { varint(2, intervalMs.toLong()) }
             .varint(2, timelapseMode.toLong())
             .toByteArray()
+
+    /** The lowest zoom the camera takes: 100 is 1x. Below it the value it keeps is not the one sent (50 read back as 65586). */
+    const val ZOOM_NONE = 100
+
+    /** SetZoom: `{ zoom = 1; }`, in hundredths, answered empty. */
+    fun setZoomRequest(zoom: Int): ByteArray = ProtoWriter().varint(1, zoom.toLong()).toByteArray()
+
+    /** GetZoomResp: `{ zoom = 1; }`. Null when the body is malformed or holds no zoom. */
+    fun parseZoomReply(body: ByteArray): Int? {
+        val fields = ProtoReader.parse(body) ?: return null
+        val zoom = ProtoReader.first(fields, 1)?.takeIf { it.wireType == WireType.VARINT }?.numeric ?: return null
+        return zoom.takeIf { it in 0..Int.MAX_VALUE }?.toInt()
+    }
 
     /** The interval in milliseconds, 0 when the camera names none; null when the reply is malformed. */
     fun parseTimelapseIntervalReply(body: ByteArray): Int? {

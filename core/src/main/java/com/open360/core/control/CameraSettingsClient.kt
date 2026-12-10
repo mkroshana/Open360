@@ -71,6 +71,32 @@ class CameraSettingsClient(private val channel: () -> CameraCommandChannel?) {
         if (now == intervalMs) WriteOutcome.Kept(value) else WriteOutcome.Changed(value)
     }
 
+    /**
+     * The zoom of the mode the camera is in, in hundredths (100 is 1x); null when there is no
+     * link or the request failed. A GO 3S keeps one zoom for its video modes and one for its
+     * photo modes.
+     */
+    suspend fun readZoom(): Int? = mutex.withLock { readZoomLocked() }
+
+    /** Sets the zoom of the mode the camera is in and reads it back. Nothing below 1x is sent. */
+    suspend fun writeZoom(zoom: Int): WriteOutcome = mutex.withLock {
+        if (zoom < CameraOptionCodec.ZOOM_NONE) return@withLock WriteOutcome.Invalid
+        val link = channel() ?: return@withLock WriteOutcome.NoAnswer
+        val reply = link.request(CameraOptionCodec.CMD_SET_ZOOM, CameraOptionCodec.setZoomRequest(zoom))
+            ?: return@withLock WriteOutcome.NoAnswer
+        if (!reply.isOk) return@withLock WriteOutcome.Refused(reply.status)
+        val now = readZoomLocked() ?: return@withLock WriteOutcome.Unconfirmed
+        val value = CameraValue.Number(now.toLong())
+        if (now == zoom) WriteOutcome.Kept(value) else WriteOutcome.Changed(value)
+    }
+
+    private suspend fun readZoomLocked(): Int? {
+        val link = channel() ?: return null
+        val reply = link.request(CameraOptionCodec.CMD_GET_ZOOM) ?: return null
+        if (!reply.isOk) return null
+        return CameraOptionCodec.parseZoomReply(reply.body)
+    }
+
     private suspend fun readIntervalLocked(timelapseMode: Int): Int? {
         val link = channel() ?: return null
         val reply = link.request(
