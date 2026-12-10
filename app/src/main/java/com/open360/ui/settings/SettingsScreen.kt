@@ -18,9 +18,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItemColors
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.ListItemShapes
@@ -31,10 +33,12 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalUriHandler
@@ -46,15 +50,19 @@ import com.open360.BuildConfig
 import com.open360.core.ble.InstaGpsRemoteServerState
 import com.open360.core.ble.WakeUpRegistration
 import com.open360.core.connection.ConnectionSettings
+import com.open360.core.control.CameraSetting
+import com.open360.core.control.CameraSettingsPageState
 import com.open360.core.model.Insta360CameraModel
 import com.open360.core.sensors.SportsSensorsState
 import com.open360.core.watch.WatchCompanionState
 import com.open360.core.watch.WatchInstallLaunchState
 import com.open360.ui.camera.CameraStatusText
+import com.open360.ui.camera.ChoiceSettingRow
 import com.open360.ui.theme.AppThemeMode
 import com.open360.ui.theme.BlurBehindDialog
 import com.open360.ui.theme.PillSegmentOption
 import com.open360.ui.theme.PillSegmentedControl
+import com.open360.ui.theme.TabularFigures
 import java.util.Locale
 
 /**
@@ -89,7 +97,13 @@ fun SettingsScreen(
     onToggleGpsRemoteServer: (Boolean) -> Unit = {},
     watchCompanionState: WatchCompanionState = WatchCompanionState(isSupported = false),
     onOpenWatchPlayStore: () -> Unit = {},
-    onRefreshWatchStatus: () -> Unit = {}
+    onRefreshWatchStatus: () -> Unit = {},
+    cameraSettings: CameraSettingsPageState? = null,
+    cameraStorage: String? = null,
+    cameraSettingsEnabled: Boolean = true,
+    onChooseCameraSetting: (CameraSetting, Int) -> Unit = { _, _ -> },
+    onRetryCameraSettings: () -> Unit = {},
+    onDismissCameraNotice: () -> Unit = {}
 ) {
     var serialDialogOpen by remember { mutableStateOf(false) }
     var aboutDialogOpen by remember { mutableStateOf(false) }
@@ -102,6 +116,17 @@ fun SettingsScreen(
             .padding(vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
+            if (cameraSettings != null) {
+                CameraSettingsSection(
+                    state = cameraSettings,
+                    storage = cameraStorage,
+                    enabled = cameraSettingsEnabled,
+                    onChoose = onChooseCameraSetting,
+                    onRetry = onRetryCameraSettings,
+                    onDismissNotice = onDismissCameraNotice
+                )
+            }
+
             SettingsSection("Connection & Cameras") {
                 SettingsRow(
                     title = "Connection Methods",
@@ -497,6 +522,116 @@ private fun SettingsSection(title: String, content: @Composable ColumnScope.() -
             verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap),
             content = content
         )
+    }
+}
+
+/** The camera's own settings, read from it when the tab opens; one row open at a time. */
+@Composable
+private fun CameraSettingsSection(
+    state: CameraSettingsPageState,
+    storage: String?,
+    enabled: Boolean,
+    onChoose: (CameraSetting, Int) -> Unit,
+    onRetry: () -> Unit,
+    onDismissNotice: () -> Unit
+) {
+    var expanded by remember { mutableStateOf<CameraSetting?>(null) }
+    // The rows are replaced after every change, so the open row is kept by its setting
+    LaunchedEffect(state.rows, state.loading) {
+        val open = expanded
+        if (!state.loading && open != null && state.rows.none { it.setting == open }) expanded = null
+    }
+    val showRows = !state.loading && !state.failed
+    val count = when {
+        !showRows -> 1
+        else -> state.rows.size + if (storage != null) 1 else 0
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        SettingsSection("Camera") {
+            when {
+                state.loading -> SegmentedListItem(
+                    shapes = ListItemDefaults.segmentedShapes(index = 0, count = 1),
+                    colors = settingsSegmentColors(),
+                    trailingContent = {
+                        CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                    }
+                ) {
+                    Text("Reading Camera Settings", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                state.failed -> SegmentedListItem(
+                    shapes = ListItemDefaults.segmentedShapes(index = 0, count = 1),
+                    colors = settingsSegmentColors(),
+                    trailingContent = { TextButton(onClick = onRetry) { Text("Retry") } }
+                ) {
+                    Text("The camera did not answer.")
+                }
+                else -> {
+                    state.rows.forEachIndexed { index, row ->
+                        ChoiceSettingRow(
+                            title = row.setting.title,
+                            value = row.value,
+                            choices = row.choices,
+                            selected = row.selected,
+                            index = index,
+                            count = count,
+                            expanded = expanded == row.setting,
+                            isBusy = state.busy == row.setting,
+                            choicesEnabled = enabled && state.busy == null,
+                            onToggle = { expanded = if (expanded == row.setting) null else row.setting },
+                            onChoose = { choice -> onChoose(row.setting, choice) }
+                        )
+                    }
+                    if (storage != null) {
+                        SegmentedListItem(
+                            shapes = ListItemDefaults.segmentedShapes(index = state.rows.size, count = count),
+                            colors = settingsSegmentColors(),
+                            trailingContent = {
+                                Text(
+                                    text = storage,
+                                    style = MaterialTheme.typography.bodyMedium.merge(TabularFigures),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        ) {
+                            Text("Storage", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+            }
+        }
+        if (!enabled) {
+            Text(
+                text = "Held while recording.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 20.dp)
+            )
+        }
+        val notice = state.notice
+        if (notice != null) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 20.dp, end = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = notice,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f)
+                )
+                IconButton(onClick = onDismissNotice) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "Dismiss Message",
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+        }
     }
 }
 

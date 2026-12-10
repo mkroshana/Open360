@@ -43,11 +43,13 @@ import com.open360.core.connection.ConnectionPreferences
 import com.open360.core.connection.ConnectionSettings
 import com.open360.core.connection.DirectCameraControlBridge
 import com.open360.core.control.CameraSettingsClient
+import com.open360.core.control.CameraSettingsPageController
 import com.open360.core.control.ShootingMenus
 import com.open360.core.control.ShootingSettingsController
 import com.open360.core.control.TransportCommandChannel
 import com.open360.core.model.CameraTransportMode
 import com.open360.core.model.CaptureMode
+import com.open360.core.model.Insta360CameraModel
 import com.open360.core.usb.CameraUsbClient
 import com.open360.core.watch.WatchCompanionInstaller
 import com.open360.ui.camera.CameraButton
@@ -202,15 +204,29 @@ fun Open360App(
     }
 
     val shootingScope = rememberCoroutineScope()
-    val shootingController = remember(cameraViewModel, directBridge) {
-        ShootingSettingsController(
-            CameraSettingsClient {
-                directBridge?.activeTransportClient()?.let(::TransportCommandChannel)
-                    ?: cameraViewModel.bleManager.commandChannel
-            },
-            shootingScope
-        )
+    val cameraSettingsClient = remember(cameraViewModel, directBridge) {
+        CameraSettingsClient {
+            directBridge?.activeTransportClient()?.let(::TransportCommandChannel)
+                ?: cameraViewModel.bleManager.commandChannel
+        }
     }
+    val shootingController = remember(cameraViewModel, directBridge) {
+        ShootingSettingsController(cameraSettingsClient, shootingScope)
+    }
+    val cameraSettingsController = remember(cameraViewModel, directBridge) {
+        CameraSettingsPageController(cameraSettingsClient, shootingScope)
+    }
+    val cameraSettingsAvailable = resolvedModel == Insta360CameraModel.GO_3S && isReady &&
+        !uiState.linkedThroughPeer
+    val settingsTabSelected = currentTab == MainNavTab.SETTINGS
+    LaunchedEffect(cameraSettingsAvailable, settingsTabSelected) {
+        if (cameraSettingsAvailable && settingsTabSelected) {
+            cameraSettingsController.load()
+        } else {
+            cameraSettingsController.close()
+        }
+    }
+    val cameraSettingsState by cameraSettingsController.state.collectAsState()
     val shootingMenu = remember(resolvedModel, effectiveCameraMode) {
         effectiveCameraMode?.let { ShootingMenus.of(resolvedModel, it) }
     }
@@ -580,7 +596,17 @@ fun Open360App(
                             onRemoveSensor = { cameraViewModel.sportsSensors.remove(it) },
                             watchCompanionState = watchCompanionState,
                             onOpenWatchPlayStore = { watchInstaller.openPlayStoreOnWatches() },
-                            onRefreshWatchStatus = { watchInstaller.refresh() }
+                            onRefreshWatchStatus = { watchInstaller.refresh() },
+                            cameraSettings = if (cameraSettingsAvailable) cameraSettingsState else null,
+                            cameraStorage = ble.details.freeSpaceBytes?.let { free ->
+                                ble.details.totalSpaceBytes?.let { total ->
+                                    CameraStatusText.storageSpace(free, total)
+                                }
+                            },
+                            cameraSettingsEnabled = !effectiveRecording,
+                            onChooseCameraSetting = cameraSettingsController::choose,
+                            onRetryCameraSettings = cameraSettingsController::load,
+                            onDismissCameraNotice = cameraSettingsController::dismissNotice
                         )
                     }
                 }
