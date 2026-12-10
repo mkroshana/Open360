@@ -46,8 +46,13 @@ class GpsTrackerService : Service() {
         const val ACTION_SET_HOLD_AWAKE = "com.mkroshana.open360.action.SET_HOLD_AWAKE"
         const val ACTION_SET_TEXT = "com.mkroshana.open360.action.SET_TEXT"
         const val ACTION_REFRESH_FOREGROUND = "com.mkroshana.open360.action.REFRESH_FOREGROUND"
+        const val ACTION_SET_CONTENT = "com.mkroshana.open360.action.SET_CONTENT"
+        const val ACTION_SHUTTER = "com.mkroshana.open360.action.SHUTTER"
         const val EXTRA_HOLD_AWAKE = "hold_awake"
         const val EXTRA_TEXT = "text"
+        const val EXTRA_TITLE = "title"
+        const val EXTRA_ACTION = "action"
+        const val EXTRA_COUNT_FROM = "count_from"
 
         private const val WAKE_LOCK_TIMEOUT_MS = 4 * 60 * 60 * 1000L
         private const val WAKE_LOCK_RENEW_MS = 3 * 60 * 60 * 1000L
@@ -79,6 +84,29 @@ class GpsTrackerService : Service() {
             }
             context.startService(intent)
         }
+
+        /**
+         * Changes the running service's notification to [title] over [text], with a button
+         * reading [action] that works the camera's shutter (none when null), and counting up
+         * from the wall-clock time [countFromMs] while a recording runs (null when none does).
+         */
+        fun setContent(context: Context, title: String, text: String, action: String?, countFromMs: Long?) {
+            val intent = Intent(context, GpsTrackerService::class.java).apply {
+                this.action = ACTION_SET_CONTENT
+                putExtra(EXTRA_TITLE, title)
+                putExtra(EXTRA_TEXT, text)
+                action?.let { putExtra(EXTRA_ACTION, it) }
+                countFromMs?.let { putExtra(EXTRA_COUNT_FROM, it) }
+            }
+            context.startService(intent)
+        }
+
+        /**
+         * What the notification's shutter button does; set by whoever holds the camera link for
+         * as long as it can act on it.
+         */
+        @Volatile
+        var onShutterAction: (() -> Unit)? = null
 
         /** Re-applies the foreground service types (e.g. adding health when watch HR turns on). */
         fun refreshServiceTypes(context: Context, text: String) {
@@ -117,6 +145,14 @@ class GpsTrackerService : Service() {
     private var bleManager: GpsRemoteBleManager? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private var wakeLockRenewJob: Job? = null
+    private var inForeground = false
+
+    // What the notification last showed besides its text, kept so a change of text alone, or of
+    // the service's types, leaves the rest as it is
+    private var shownTitle = NOTIFICATION_TITLE
+    private var shownAction: String? = null
+    private var shownCountFromMs: Long? = null
+    private var showsCamera = false
 
     inner class LocalBinder : Binder() {
         val service: GpsTrackerService get() = this@GpsTrackerService
@@ -143,8 +179,24 @@ class GpsTrackerService : Service() {
                 holdAwake(intent.getBooleanExtra(EXTRA_HOLD_AWAKE, true))
             }
             ACTION_SET_TEXT -> {
-                getSystemService(NotificationManager::class.java)
-                    .notify(NOTIFICATION_ID, buildNotification(NOTIFICATION_TITLE, intent.getStringExtra(EXTRA_TEXT).orEmpty()))
+                if (inForeground) {
+                    getSystemService(NotificationManager::class.java)
+                        .notify(NOTIFICATION_ID, buildNotification(intent.getStringExtra(EXTRA_TEXT).orEmpty()))
+                }
+            }
+            ACTION_SET_CONTENT -> {
+                showsCamera = true
+                shownTitle = intent.getStringExtra(EXTRA_TITLE) ?: NOTIFICATION_TITLE
+                shownAction = intent.getStringExtra(EXTRA_ACTION)
+                shownCountFromMs = if (intent.hasExtra(EXTRA_COUNT_FROM)) intent.getLongExtra(EXTRA_COUNT_FROM, 0L) else null
+                if (inForeground) {
+                    getSystemService(NotificationManager::class.java)
+                        .notify(NOTIFICATION_ID, buildNotification(intent.getStringExtra(EXTRA_TEXT).orEmpty()))
+                }
+            }
+            ACTION_SHUTTER -> {
+                // A tap that arrives after the service has stopped starts it again: nothing to do
+                if (inForeground) onShutterAction?.invoke() else stopSelf()
             }
             ACTION_REFRESH_FOREGROUND -> {
                 startForegroundTracking(intent.getStringExtra(EXTRA_TEXT).orEmpty())
@@ -160,7 +212,7 @@ class GpsTrackerService : Service() {
     override fun onBind(intent: Intent?): IBinder = binder
 
     private fun startForegroundTracking(text: String) {
-        val notification = buildNotification(NOTIFICATION_TITLE, text)
+        val notification = buildNotification(text)
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(
@@ -172,6 +224,7 @@ class GpsTrackerService : Service() {
             startForeground(NOTIFICATION_ID, notification)
         }
 
+        inForeground = true
         Log.i(TAG, "GpsTrackerService started foreground tracking")
     }
 
@@ -204,6 +257,11 @@ class GpsTrackerService : Service() {
     private fun stopForegroundTracking() {
         releaseWakeLock()
         stopForeground(STOP_FOREGROUND_REMOVE)
+        inForeground = false
+        shownTitle = NOTIFICATION_TITLE
+        shownAction = null
+        shownCountFromMs = null
+        showsCamera = false
         Log.i(TAG, "GpsTrackerService stopped foreground tracking")
     }
 
@@ -226,7 +284,7 @@ class GpsTrackerService : Service() {
         nm.createNotificationChannel(channel)
     }
 
-    private fun buildNotification(title: String, text: String): Notification {
+    private fun buildNotification(text: String): Notification {
         val pendingIntent = PendingIntent.getActivity(
             this,
             0,
@@ -236,12 +294,32 @@ class GpsTrackerService : Service() {
         )
 
         val builder = NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle(title)
+            .setContentTitle(shownTitle)
             .setContentText(text)
             .setSmallIcon(com.open360.core.R.drawable.ic_open360_mark)
             .setContentIntent(pendingIntent)
             .setOngoing(true)
+            .setOnlyAlertOnce(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
+        // A recording's time is counted by the notification itself, from when it started
+        val countFrom = shownCountFromMs
+        if (countFrom != null) {
+            builder.setUsesChronometer(true).setWhen(countFrom).setShowWhen(true)
+        } else if (showsCamera) {
+            builder.setShowWhen(false)
+        }
+        shownAction?.let { label ->
+            // Sent to this service, so the button works with the phone locked and the app off screen
+            val shutter = PendingIntent.getService(
+                this,
+                1,
+                Intent(this, GpsTrackerService::class.java).setAction(ACTION_SHUTTER),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            )
+            builder.addAction(com.open360.core.R.drawable.ic_open360_mark, label, shutter)
+        }
+        // The camera's state and the button are shown on the lock screen too
+        if (showsCamera) builder.setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
         decorateNotification?.invoke(this, builder, NOTIFICATION_ID, pendingIntent)
         return builder.build()
     }

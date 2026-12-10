@@ -18,6 +18,7 @@ import com.open360.core.ble.GpsRemoteBleManager
 import com.open360.core.ble.InstaGpsRemoteGattServer
 import com.open360.core.ble.InstaGpsRemoteServerState
 import com.open360.core.ble.WakeUpRegistration
+import com.open360.core.gps.CameraAlertNotifications
 import com.open360.core.gps.GpsFix
 import com.open360.core.gps.GpsStreamSchedule
 import com.open360.core.gps.GpsTelemetry
@@ -161,6 +162,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         private const val RESUME_WAIT_FOR_RECORDING_MS = 5000L
 
         private const val SERVICE_TEXT_OWN_LINK = "GPS is sent to the camera while recording"
+        // How far the notification's count of a recording may be from the app's before it is set again
+        private const val NOTIFICATION_TIME_SLACK_MS = 2000L
+        // How long after this app lets go of the link its ending counts as the app's own doing
+        private const val LETTING_GO_MS = 5000L
 
         internal fun applyLocalModeSwitch(
             mode: CaptureMode,
@@ -296,7 +301,22 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     private var appVisible = true
     private var waitingForCamera = false
 
+    // On the phone the service's notification shows the camera and has a shutter button, and
+    // what the camera raises while the app is off screen is shown as alerts. The watch keeps its
+    // plain notification, which it shows as an ongoing activity on its face.
+    private val showsCameraInNotification = thisDevice == PeerDevice.PHONE
+    private var shownNotification: CameraNotificationContent? = null
+    private var shownCountFromMs: Long? = null
+    private val notificationShutter: () -> Unit = { onShutterClicked() }
+    private val alertTracker = CameraAlertTracker()
+    // Alerts shown since the app was last on screen, so each kind is shown once until it is seen
+    private val alertsShown = mutableSetOf<CameraAlert>()
+    // Until when a link ending is this app's own doing, not something to alert about
+    private var lettingGoUntilMs = 0L
+
     init {
+        if (showsCameraInNotification) GpsTrackerService.onShutterAction = notificationShutter
+
         // The GO 3S has not connected to a phone advertising as the GPS Remote, so the GATT server
         // is not started here. The app connects out to the camera and uploads GPS over that link.
         // The two cannot run together: there is only one LE link between phone and camera.
@@ -344,6 +364,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                         isRecording = recording
                     )
                 }
+                raiseAlerts(ble)
 
                 // The Video and Photo choice follows the camera when it reports its mode, on
                 // connecting and whenever it changes, from the app or on the camera
@@ -529,6 +550,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             updateWaitingForCamera()
             updateBackgroundService()
         }
+        updateNotification()
     }
 
     /** The other app's last snapshot, while it is recent enough to count as open. */
@@ -918,6 +940,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun disconnectBle() {
+        lettingGoUntilMs = SystemClock.elapsedRealtime() + LETTING_GO_MS
         bleManager.disconnect()
         stopRecordingTimer()
         stopGpsTelemetryInjection()
@@ -1064,7 +1087,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 linkedThrough || movingLink || isTakingLink())
         val text = if (linkedThrough) "Controlled through Open360 on your $peerName" else SERVICE_TEXT_OWN_LINK
         if (wanted == backgroundServiceRunning) {
-            if (wanted && text != serviceText) {
+            if (wanted && text != serviceText && !showsCameraInNotification) {
                 try {
                     GpsTrackerService.setText(getApplication(), text)
                     serviceText = text
@@ -1085,14 +1108,71 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 GpsTrackerService.stop(getApplication())
             }
             backgroundServiceRunning = wanted
+            shownNotification = null
+            updateNotification()
         } catch (e: Exception) {
             Log.w(TAG, "Could not ${if (wanted) "start" else "stop"} the background service", e)
+        }
+    }
+
+    /**
+     * Keeps the service's notification saying what the app shows of the camera: its state, its
+     * mode, what is left, a recording's time, and the shutter while it can be used. Sent only
+     * when one of those changes; a recording's time is counted by the notification itself.
+     */
+    private fun updateNotification() {
+        if (!showsCameraInNotification || !backgroundServiceRunning) return
+        val shown = _shownState.value
+        val content = CameraNotificationText.content(
+            ble = shown.bleState,
+            currentMode = shown.currentMode,
+            isRecording = shown.isRecording,
+            throughPeer = if (shown.linkedThroughPeer) peerName else null,
+            movingLink = shown.linkMove != null
+        )
+        val countFrom = if (content.isRecording) {
+            System.currentTimeMillis() - shown.recordingDurationSeconds * 1000
+        } else {
+            null
+        }
+        val lastCountFrom = shownCountFromMs
+        val sameCount = if (countFrom == null || lastCountFrom == null) {
+            countFrom == lastCountFrom
+        } else {
+            kotlin.math.abs(countFrom - lastCountFrom) < NOTIFICATION_TIME_SLACK_MS
+        }
+        if (content == shownNotification && sameCount) return
+        try {
+            GpsTrackerService.setContent(getApplication(), content.title, content.text, content.action, countFrom)
+            shownNotification = content
+            shownCountFromMs = countFrom
+        } catch (e: Exception) {
+            Log.w(TAG, "Could not change the background service's notification", e)
+        }
+    }
+
+    /**
+     * Shows what the camera raises on this app's own link as alerts while the app is off screen,
+     * each kind once until the app is next on screen, where the camera's state is shown anyway.
+     */
+    private fun raiseAlerts(ble: BleCameraState) {
+        val expected = movingLink || SystemClock.elapsedRealtime() < lettingGoUntilMs
+        val raised = alertTracker.update(ble, linkLossExpected = expected)
+        if (!showsCameraInNotification || appVisible) return
+        for (message in raised) {
+            if (!alertsShown.add(message.alert)) continue
+            Log.i(TAG, "Alert: ${message.title}")
+            CameraAlertNotifications.post(getApplication(), message)
         }
     }
 
     /** Called as the app comes on screen and goes off it. */
     fun setAppVisible(visible: Boolean) {
         appVisible = visible
+        if (visible && showsCameraInNotification) {
+            alertsShown.clear()
+            CameraAlertNotifications.cancelAll(getApplication())
+        }
         updateWaitingForCamera()
     }
 
@@ -1339,6 +1419,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         takeJob?.cancel()
         recordingTimerJob?.cancel()
         gpsStreamJob?.cancel()
+        if (GpsTrackerService.onShutterAction === notificationShutter) GpsTrackerService.onShutterAction = null
         if (backgroundServiceRunning) {
             try {
                 GpsTrackerService.stop(getApplication())
