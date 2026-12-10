@@ -7,6 +7,7 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.FileProvider
@@ -17,6 +18,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -30,6 +32,8 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -53,6 +57,7 @@ import androidx.compose.material.icons.filled.Usb
 import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.Wifi
+import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -75,6 +80,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -84,9 +90,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.onLongClick
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -143,6 +152,11 @@ fun FootageScreen(
     val uiState by viewModel.uiState.collectAsState()
     val context = LocalContext.current
     var pendingDeleteFile by remember { mutableStateOf<CameraMediaFile?>(null) }
+    var pendingCameraDelete by remember { mutableStateOf<List<CameraMediaFile>?>(null) }
+
+    BackHandler(enabled = uiState.isSelecting && uiState.currentTab == FootageTab.CAMERA) {
+        viewModel.stopSelecting()
+    }
 
     val safFolderLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocumentTree()
@@ -206,6 +220,40 @@ fun FootageScreen(
             }
         }
 
+        uiState.notice?.let { notice ->
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp)
+                    .clip(MaterialTheme.shapes.large)
+                    .background(MaterialTheme.colorScheme.secondaryContainer)
+                    .padding(start = 12.dp, top = 6.dp, end = 4.dp, bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = if (notice.startsWith("Deleted")) Icons.Default.Check else Icons.Outlined.Info,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                    modifier = Modifier.size(18.dp)
+                )
+                Text(
+                    text = notice,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                    modifier = Modifier.weight(1f)
+                )
+                IconButton(onClick = { viewModel.dismissNotice() }, modifier = Modifier.size(32.dp)) {
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = "Dismiss message",
+                        tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            }
+        }
+
         Box(
             modifier = Modifier
                 .weight(1f)
@@ -228,6 +276,19 @@ fun FootageScreen(
                     onPlay = { viewModel.playFile(it) },
                     onDownload = { viewModel.downloadCameraFile(it) },
                     onCancelTransfer = { viewModel.cancelTransfer(it.name) },
+                    cameraFilter = uiState.cameraFilter,
+                    isSelecting = uiState.isSelecting,
+                    selectedFiles = uiState.selectedCameraFiles,
+                    queuedDownloads = uiState.queuedDownloads,
+                    isDeleting = uiState.isDeleting,
+                    onFilterChange = viewModel::setCameraFilter,
+                    onStartSelecting = { viewModel.startSelecting(it) },
+                    onToggleSelected = viewModel::toggleSelected,
+                    onSelectAll = viewModel::selectAllShown,
+                    onStopSelecting = viewModel::stopSelecting,
+                    onDownloadSelected = viewModel::downloadSelected,
+                    onRequestDelete = { pendingCameraDelete = it },
+                    onDetails = viewModel::showDetails,
                     loadThumbnail = viewModel::cameraThumbnail
                 )
 
@@ -262,6 +323,42 @@ fun FootageScreen(
                 )
             }
         }
+    }
+
+    uiState.detailsFile?.let { detailsFile ->
+        CameraFileDetailsSheet(
+            file = detailsFile,
+            lines = uiState.detailLines,
+            isDeleting = uiState.isDeleting,
+            onDelete = { pendingCameraDelete = listOf(detailsFile) },
+            onDismiss = { viewModel.closeDetails() }
+        )
+    }
+
+    pendingCameraDelete?.let { filesToDelete ->
+        AlertDialog(
+            onDismissRequest = { pendingCameraDelete = null },
+            title = { Text("Delete From Camera?") },
+            text = {
+                BlurBehindDialog()
+                Text(CameraFileActions.deleteQuestion(filesToDelete))
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        viewModel.deleteFromCamera(filesToDelete)
+                        pendingCameraDelete = null
+                    }
+                ) {
+                    Text("Delete", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingCameraDelete = null }) {
+                    Text("Cancel")
+                }
+            }
+        )
     }
 
     pendingDeleteFile?.let { fileToDelete ->
@@ -310,6 +407,19 @@ private fun CameraWifiTabContent(
     onPlay: (CameraMediaFile) -> Unit,
     onDownload: (CameraMediaFile) -> Unit,
     onCancelTransfer: (CameraMediaFile) -> Unit,
+    cameraFilter: CameraFileFilter,
+    isSelecting: Boolean,
+    selectedFiles: Set<String>,
+    queuedDownloads: List<String>,
+    isDeleting: Boolean,
+    onFilterChange: (CameraFileFilter) -> Unit,
+    onStartSelecting: (CameraMediaFile?) -> Unit,
+    onToggleSelected: (CameraMediaFile) -> Unit,
+    onSelectAll: () -> Unit,
+    onStopSelecting: () -> Unit,
+    onDownloadSelected: () -> Unit,
+    onRequestDelete: (List<CameraMediaFile>) -> Unit,
+    onDetails: (CameraMediaFile) -> Unit,
     loadThumbnail: suspend (CameraMediaFile) -> Bitmap?
 ) {
     if (wifiStatus == CameraWifiStatus.CONNECTING && files.isEmpty()) {
@@ -524,38 +634,28 @@ private fun CameraWifiTabContent(
         return
     }
 
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-        contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp)
-    ) {
-        items(files, key = { it.fileUrl }) { file ->
-            val progress = downloadProgressMap[file.name]
-            MediaFileCard(
-                file = file,
-                downloadProgress = progress,
-                isSpeedMph = isSpeedMph,
-                // A clip not on the phone yet plays its low-resolution copy
-                primaryActionLabel = when {
-                    !file.isVideo -> "View"
-                    file.isImported -> "Play"
-                    file.previewUrl != null -> "Preview"
-                    else -> "Stream"
-                },
-                secondaryActionLabel = when {
-                    progress != null -> "Cancel"
-                    file.isImported -> "Downloaded"
-                    else -> "Download"
-                },
-                secondaryActionEnabled = !file.isImported || progress != null,
-                onPrimaryAction = { onPlay(file) },
-                onSecondaryAction = {
-                    if (progress != null) onCancelTransfer(file) else onDownload(file)
-                },
-                loadThumbnail = loadThumbnail
-            )
-        }
-    }
+    CameraFileList(
+        files = files,
+        filter = cameraFilter,
+        isSelecting = isSelecting,
+        selected = selectedFiles,
+        queued = queuedDownloads,
+        downloadProgressMap = downloadProgressMap,
+        isDeleting = isDeleting,
+        isSpeedMph = isSpeedMph,
+        onFilterChange = onFilterChange,
+        onStartSelecting = onStartSelecting,
+        onToggle = onToggleSelected,
+        onSelectAll = onSelectAll,
+        onStopSelecting = onStopSelecting,
+        onPlay = onPlay,
+        onDownload = onDownload,
+        onCancelTransfer = onCancelTransfer,
+        onDownloadSelected = onDownloadSelected,
+        onRequestDelete = onRequestDelete,
+        onDetails = onDetails,
+        loadThumbnail = loadThumbnail
+    )
 }
 
 @Composable
@@ -794,7 +894,7 @@ private fun UsbTabContent(
 // LoadingIndicator, LinearWavyProgressIndicator
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun MediaFileCard(
+internal fun MediaFileCard(
     file: CameraMediaFile,
     downloadProgress: Float? = null,
     isSpeedMph: Boolean = false,
@@ -805,9 +905,44 @@ private fun MediaFileCard(
     onSecondaryAction: (() -> Unit)? = null,
     onShare: (() -> Unit)? = null,
     onDelete: (() -> Unit)? = null,
+    // Camera tab only: waiting in the download queue, selection mode and the tools that go with it
+    isQueued: Boolean = false,
+    isSelecting: Boolean = false,
+    isSelected: Boolean = false,
+    onToggleSelected: (() -> Unit)? = null,
+    onLongPress: (() -> Unit)? = null,
+    onDetails: (() -> Unit)? = null,
     loadThumbnail: (suspend (CameraMediaFile) -> Bitmap?)? = null
 ) {
-    SurfaceCard {
+    val cardInteraction = remember { MutableInteractionSource() }
+    val cardScale by rememberPressScale(cardInteraction, targetScale = 0.985f)
+    val currentLongPress by rememberUpdatedState(onLongPress)
+    val cardModifier = when {
+        isSelecting -> Modifier
+            .graphicsLayer {
+                scaleX = cardScale
+                scaleY = cardScale
+            }
+            .selectable(
+                selected = isSelected,
+                interactionSource = cardInteraction,
+                indication = null,
+                role = Role.Checkbox,
+                onClick = { onToggleSelected?.invoke() }
+            )
+        onLongPress != null -> Modifier
+            .pointerInput(Unit) {
+                detectTapGestures(onLongPress = { currentLongPress?.invoke() })
+            }
+            .semantics {
+                onLongClick(label = "Select") {
+                    currentLongPress?.invoke()
+                    true
+                }
+            }
+        else -> Modifier
+    }
+    SurfaceCard(modifier = cardModifier) {
         Column(modifier = Modifier.padding(16.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -816,7 +951,8 @@ private fun MediaFileCard(
                 // Thumbnail with play overlay for video, tappable for videos and photos alike
                 ThumbnailBox(
                     file = file,
-                    onClick = onPrimaryAction,
+                    onClick = if (isSelecting) null else onPrimaryAction,
+                    onLongClick = if (isSelecting) null else onLongPress,
                     loadThumbnail = loadThumbnail
                 )
 
@@ -872,6 +1008,18 @@ private fun MediaFileCard(
                     }
                 }
 
+                if (isSelecting) {
+                    SelectionMark(isSelected)
+                } else if (onDetails != null) {
+                    IconButton(onClick = onDetails) {
+                        Icon(
+                            imageVector = Icons.Outlined.Info,
+                            contentDescription = "Details",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
                 // Delete action if available
                 if (onDelete != null) {
                     IconButton(onClick = onDelete) {
@@ -896,6 +1044,13 @@ private fun MediaFileCard(
                     style = MaterialTheme.typography.labelSmall.merge(TabularFigures),
                     color = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.align(Alignment.End)
+                )
+            } else if (isQueued) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = "Queued",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
 
@@ -925,13 +1080,13 @@ private fun MediaFileCard(
                 if (secondaryActionLabel != null && onSecondaryAction != null) {
                     OutlinedButton(
                         onClick = onSecondaryAction,
-                        enabled = secondaryActionEnabled,
+                        enabled = secondaryActionEnabled && !isSelecting,
                         contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                         modifier = Modifier.heightIn(min = 40.dp),
                         shapes = ButtonDefaults.shapes()
                     ) {
                         val secondaryIcon = when {
-                            downloadProgress != null -> Icons.Default.Close
+                            downloadProgress != null || isQueued -> Icons.Default.Close
                             !secondaryActionEnabled && file.isImported -> Icons.Default.Check
                             else -> Icons.Default.Download
                         }
@@ -954,6 +1109,7 @@ private fun MediaFileCard(
 
                 FilledTonalButton(
                     onClick = onPrimaryAction,
+                    enabled = !isSelecting,
                     contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                     modifier = Modifier.heightIn(min = 40.dp),
                     shapes = ButtonDefaults.shapes()
@@ -993,6 +1149,7 @@ internal fun mediaSummary(file: CameraMediaFile): String =
 private fun ThumbnailBox(
     file: CameraMediaFile,
     onClick: (() -> Unit)? = null,
+    onLongClick: (() -> Unit)? = null,
     loadThumbnail: (suspend (CameraMediaFile) -> Bitmap?)? = null
 ) {
     val bitmap by produceState<ImageBitmap?>(initialValue = null, file.fileUrl, loadThumbnail) {
@@ -1018,10 +1175,11 @@ private fun ThumbnailBox(
             .background(MaterialTheme.colorScheme.surfaceContainerHighest)
             .then(
                 if (onClick != null) {
-                    Modifier.clickable(
+                    Modifier.combinedClickable(
                         interactionSource = thumbInteraction,
                         indication = null,
-                        onClick = onClick
+                        onClick = onClick,
+                        onLongClick = onLongClick
                     )
                 } else Modifier
             ),

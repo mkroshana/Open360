@@ -40,12 +40,18 @@ class CameraFileListTest {
         assertEquals(pro.previewUrl, pro.streamUri)
         assertTrue(pro.isVideo)
         assertEquals("PRO_VID_20261015_181505_00_095", pro.baseNameWithoutExtension)
+        // What deleting the clip from the camera removes: the clip and its copy
+        assertEquals(
+            listOf("/DCIM/Camera01/PRO_VID_20261015_181505_00_095.mp4", "/DCIM/Camera01/PRO_LRV_20261015_181505_01_095.lrv"),
+            pro.cameraPaths
+        )
 
         assertEquals("http://192.168.42.1/DCIM/Camera01/LRV_20261012_163049_01_066.lrv", files[1].previewUrl)
 
         val photo = files[2]
         assertFalse(photo.isVideo)
         assertNull(photo.previewUrl)
+        assertEquals(listOf("/DCIM/Camera01/IMG_20261010_202841_00_001.jpg"), photo.cameraPaths)
         assertEquals("2026-10-10 20:28:41", photo.dateTime)
     }
 

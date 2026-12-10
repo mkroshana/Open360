@@ -32,12 +32,14 @@ object CameraFileList {
             val match = NAME.matchEntire(name)
             // A low-resolution copy goes with its clip
             if (match != null && match.kind() == "LRV" && match.clipKey() in clips) return@mapNotNull null
+            val preview = match?.takeIf { it.kind() == "VID" }?.let { previews[it.clipKey()] }
             CameraMediaFile(
                 name = name,
                 fileUrl = url(baseUrl, path),
                 dateTime = match?.let { formatDateTime(it.groupValues[3], it.groupValues[4]) } ?: "",
                 isVideo = name.substringAfterLast('.').lowercase() in VIDEO_EXTENSIONS,
-                previewUrl = match?.takeIf { it.kind() == "VID" }?.let { previews[it.clipKey()] }?.let { url(baseUrl, it) }
+                previewUrl = preview?.let { url(baseUrl, it) },
+                cameraPaths = listOfNotNull(path, preview)
             )
         }
     }

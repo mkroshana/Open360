@@ -18,7 +18,10 @@ import androidx.core.graphics.scale
 import androidx.core.net.toUri
 import androidx.documentfile.provider.DocumentFile
 import androidx.exifinterface.media.ExifInterface
-import com.open360.core.ble.Go2BleProtocol
+import com.open360.core.control.CameraDeleteResult
+import com.open360.core.control.CameraFileClient
+import com.open360.core.control.CameraFileDetails
+import com.open360.core.control.TransportCommandChannel
 import com.open360.core.gps.GpxParser
 import com.open360.core.gps.GpxTrackSummary
 import com.open360.core.model.CameraMediaFile
@@ -29,7 +32,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -44,6 +49,9 @@ import java.io.InputStream
 import java.io.OutputStream
 import java.util.concurrent.TimeUnit
 
+/** A camera file's exact size and the details in its metadata record, each null when not given. */
+data class CameraFileInfo(val sizeBytes: Long?, val details: CameraFileDetails?)
+
 class FootageRepository(
     private val context: Context
 ) {
@@ -52,9 +60,6 @@ class FootageRepository(
         private const val FOLDER = "Open360"
         private const val BUFFER_SIZE = 64 * 1024
         private const val CAMERA_BASE_URL = "http://${CameraWifiConnector.DEFAULT_CAMERA_IP}"
-
-        // Files asked for at a time. A GO 3S sent all 74 of its files in one reply.
-        private const val FILE_LIST_PAGE = 500
 
         // Thumbnails: longest side in pixels, how many are kept, how many are fetched at once,
         // and how much of a photo is read for the small picture in its EXIF data
@@ -66,6 +71,7 @@ class FootageRepository(
 
     private val thumbnails = LruCache<String, Bitmap>(THUMBNAILS_KEPT)
     private val thumbnailFetches = Semaphore(THUMBNAIL_FETCHES)
+    private val cameraLink = Mutex()
 
     private val httpClient = OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS)
@@ -126,28 +132,80 @@ class FootageRepository(
     private suspend fun listCameraPaths(
         hostIp: String = CameraWifiConnector.DEFAULT_CAMERA_IP,
         network: Network? = null
-    ): List<String> = coroutineScope {
-        val client = CameraSocketClient(host = hostIp, network = network)
-        try {
-            client.connect(this)
-            val paths = mutableListOf<String>()
-            while (true) {
-                val reply = client.request(
-                    Go2BleProtocol.CMD_GET_FILE_LIST,
-                    Go2BleProtocol.buildFileListRequest(paths.size, FILE_LIST_PAGE)
-                ) ?: throw IOException("The camera did not answer the file list request")
-                if (reply.messageCode != 200) {
-                    throw IOException("The camera refused the file list request with status ${reply.messageCode}")
-                }
-                val page = Go2BleProtocol.parseFileListReply(reply.body)
-                paths += page.paths
-                if (page.paths.isEmpty() || paths.size >= page.totalCount) break
+    ): List<String> = withCameraFiles(hostIp, network) { files ->
+        val paths = files.list() ?: throw IOException("The camera did not give its file list")
+        Log.i(TAG, "The camera listed ${paths.size} files")
+        paths
+    }
+
+    // Opens a link to the camera's port 6666 for [block] and closes it afterwards. One at a
+    // time: a GO 3S drops the link it has when a second one is opened.
+    private suspend fun <T> withCameraFiles(
+        hostIp: String,
+        network: Network?,
+        block: suspend (CameraFileClient) -> T
+    ): T = cameraLink.withLock {
+        coroutineScope {
+            val client = CameraSocketClient(host = hostIp, network = network)
+            try {
+                client.connect(this)
+                block(CameraFileClient(TransportCommandChannel(client)))
+            } finally {
+                client.disconnect()
             }
-            Log.i(TAG, "The camera listed ${paths.size} files")
-            paths
-        } finally {
-            client.disconnect()
         }
+    }
+
+    /**
+     * Deletes [files] from the camera's card: each one's own paths there, so a clip goes with
+     * its low-resolution copy. A photo's DNG goes with its JPG by itself. The result says which
+     * paths the camera no longer lists; it answers 200 even for a file it then keeps.
+     */
+    suspend fun deleteCameraFiles(
+        files: List<CameraMediaFile>,
+        hostIp: String = CameraWifiConnector.DEFAULT_CAMERA_IP,
+        network: Network? = null
+    ): CameraDeleteResult = withContext(Dispatchers.IO) {
+        val paths = files.flatMap { it.cameraPaths }
+        try {
+            withCameraFiles(hostIp, network) { it.delete(paths) }
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            Log.e(TAG, "Could not delete from the camera", e)
+            CameraDeleteResult.NoAnswer
+        }
+    }
+
+    /**
+     * What the camera says about one of its files: the size its HTTP server gives (the metadata's
+     * own figure is rounded down to a megabyte) and the details in its metadata record. Either
+     * is null when the camera does not give it.
+     */
+    suspend fun cameraFileInfo(
+        file: CameraMediaFile,
+        hostIp: String = CameraWifiConnector.DEFAULT_CAMERA_IP,
+        network: Network? = null
+    ): CameraFileInfo = withContext(Dispatchers.IO) {
+        val size = try {
+            val request = Request.Builder().url(file.fileUrl).head().header("User-Agent", "Open360/1.0").build()
+            httpClient.newCall(request).execute().use { response ->
+                response.header("Content-Length")?.toLongOrNull()?.takeIf { response.isSuccessful && it > 0 }
+            }
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            Log.w(TAG, "No size for ${file.name}", e)
+            null
+        }
+        val details = file.cameraPaths.firstOrNull()?.let { path ->
+            try {
+                withCameraFiles(hostIp, network) { it.details(path) }
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                Log.w(TAG, "No details for ${file.name}", e)
+                null
+            }
+        }
+        CameraFileInfo(size, details)
     }
 
     /**

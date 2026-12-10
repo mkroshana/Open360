@@ -2,6 +2,7 @@ package com.open360.ui.footage
 
 import android.app.Application
 import android.graphics.Bitmap
+import android.net.Network
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -18,6 +19,8 @@ import android.content.Context
 import androidx.core.net.toUri
 import com.open360.core.ble.GpsRemoteBleManager
 import com.open360.core.connection.ConnectionPreferences
+import com.open360.core.control.CameraFileDetailLines
+import com.open360.core.control.CameraInfoLine
 import com.open360.core.model.CameraTransportMode
 import com.open360.core.network.CameraWifiConnector
 import com.open360.core.network.CameraWifiResolver
@@ -41,8 +44,22 @@ data class FootageUiState(
     val activePlayerFile: CameraMediaFile? = null,
     val wifiStatus: CameraWifiStatus = CameraWifiStatus.IDLE,
     val wifiSsid: String? = null,
-    val wifiStatusMessage: String? = null
+    val wifiStatusMessage: String? = null,
+    val cameraFilter: CameraFileFilter = CameraFileFilter.ALL,
+    val isSelecting: Boolean = false,
+    // File URLs of the selected camera files
+    val selectedCameraFiles: Set<String> = emptySet(),
+    // Names of the files waiting for their turn to download, in order
+    val queuedDownloads: List<String> = emptyList(),
+    val isDeleting: Boolean = false,
+    // A neutral message, apart from errorMessage
+    val notice: String? = null,
+    val detailsFile: CameraMediaFile? = null,
+    // The details sheet's lines; null while they are being read
+    val detailLines: List<CameraInfoLine>? = null
 )
+
+private data class CameraTarget(val host: String, val network: Network?)
 
 class FootageViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -58,6 +75,11 @@ class FootageViewModel(application: Application) : AndroidViewModel(application)
 
     private var downloadJobs = mutableMapOf<String, Job>()
     private var loadCameraJob: Job? = null
+
+    // Camera downloads waiting for their turn, run one at a time by queueRunner
+    private val downloadQueue = ArrayDeque<CameraMediaFile>()
+    private var queueRunner: Job? = null
+    private var detailsJob: Job? = null
 
     init {
         loadDownloadedFiles()
@@ -104,7 +126,10 @@ class FootageViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun selectTab(tab: FootageTab) {
-        _uiState.update { it.copy(currentTab = tab) }
+        _uiState.update {
+            if (tab == FootageTab.CAMERA) it.copy(currentTab = tab)
+            else it.copy(currentTab = tab, isSelecting = false, selectedCameraFiles = emptySet())
+        }
         when (tab) {
             FootageTab.CAMERA -> {
                 if (_uiState.value.cameraFiles.isEmpty()) {
@@ -200,22 +225,31 @@ class FootageViewModel(application: Application) : AndroidViewModel(application)
         wifiConnector.openWifiSettings(context)
     }
 
-    fun loadCameraFiles() {
-        if (loadCameraJob?.isActive == true) return
+    // The camera's address and the network that reaches it
+    private fun cameraTarget(): CameraTarget {
         val settings = connectionPreferences?.settings?.value
         val endpoint = CameraWifiResolver.resolveEndpoint(
             transportMode = settings?.preferredTransport ?: CameraTransportMode.WIFI_SOFTAP,
             customHostIp = settings?.stationHostIp,
             discoveredGatewayIp = wifiConnector.getBoundGatewayIp()
         )
-        val boundNetwork = wifiConnector.boundNetwork
+        return CameraTarget(endpoint.host, wifiConnector.boundNetwork)
+    }
+
+    fun loadCameraFiles() {
+        if (loadCameraJob?.isActive == true) return
+        val target = cameraTarget()
         loadCameraJob = viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, errorMessage = null) }
-            val result = repository.fetchCameraFiles(endpoint.host, boundNetwork)
+            val result = repository.fetchCameraFiles(target.host, target.network)
             if (result.isSuccess) {
-                _uiState.update {
-                    it.copy(
-                        cameraFiles = result.getOrDefault(emptyList()),
+                val files = result.getOrDefault(emptyList())
+                _uiState.update { state ->
+                    val urls = files.map { it.fileUrl }.toSet()
+                    state.copy(
+                        cameraFiles = files,
+                        // A file the camera no longer lists cannot stay selected
+                        selectedCameraFiles = state.selectedCameraFiles.filter { it in urls }.toSet(),
                         isLoading = false,
                         errorMessage = null
                     )
@@ -224,11 +258,52 @@ class FootageViewModel(application: Application) : AndroidViewModel(application)
                 _uiState.update {
                     it.copy(
                         isLoading = false,
-                        errorMessage = "Could not reach camera on ${endpoint.host}. Connect Wi-Fi or adjust Connection Methods."
+                        errorMessage = "Could not reach camera on ${target.host}. Connect Wi-Fi or adjust Connection Methods."
                     )
                 }
             }
         }
+    }
+
+    fun setCameraFilter(filter: CameraFileFilter) {
+        _uiState.update { state ->
+            val shownUrls = CameraFileActions.shown(state.cameraFiles, filter).map { it.fileUrl }.toSet()
+            state.copy(
+                cameraFilter = filter,
+                selectedCameraFiles = state.selectedCameraFiles.filter { it in shownUrls }.toSet()
+            )
+        }
+    }
+
+    fun startSelecting(file: CameraMediaFile? = null) {
+        _uiState.update {
+            it.copy(
+                isSelecting = true,
+                selectedCameraFiles = if (file != null) it.selectedCameraFiles + file.fileUrl else it.selectedCameraFiles
+            )
+        }
+    }
+
+    fun toggleSelected(file: CameraMediaFile) {
+        _uiState.update {
+            val selected = it.selectedCameraFiles
+            it.copy(
+                selectedCameraFiles = if (file.fileUrl in selected) selected - file.fileUrl else selected + file.fileUrl
+            )
+        }
+    }
+
+    /** Selects every file the filter shows, or clears the selection when they all are selected. */
+    fun selectAllShown() {
+        _uiState.update { state ->
+            val shownUrls = CameraFileActions.shown(state.cameraFiles, state.cameraFilter).map { it.fileUrl }.toSet()
+            val allSelected = shownUrls.isNotEmpty() && state.selectedCameraFiles.containsAll(shownUrls)
+            state.copy(selectedCameraFiles = if (allSelected) emptySet() else shownUrls)
+        }
+    }
+
+    fun stopSelecting() {
+        _uiState.update { it.copy(isSelecting = false, selectedCameraFiles = emptySet()) }
     }
 
     fun loadDownloadedFiles() {
@@ -256,38 +331,64 @@ class FootageViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    /** Puts a camera file in the download queue. One file downloads at a time. */
     fun downloadCameraFile(file: CameraMediaFile) {
-        if (_uiState.value.downloadProgressMap.containsKey(file.name)) return
+        enqueueDownload(file)
+    }
 
-        val job = viewModelScope.launch {
-            _uiState.update {
-                it.copy(downloadProgressMap = it.downloadProgressMap + (file.name to 0.0f))
-            }
-            try {
-                val result = repository.downloadCameraFile(file) { bytesRead, totalBytes ->
-                    if (totalBytes > 0) {
-                        val progress = (bytesRead.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
-                        _uiState.update {
-                            it.copy(downloadProgressMap = it.downloadProgressMap + (file.name to progress))
-                        }
-                    }
-                }
-                if (result.isSuccess) {
-                    loadDownloadedFiles()
-                    loadCameraFiles()
-                } else {
-                    _uiState.update {
-                        it.copy(errorMessage = "Download failed: ${result.exceptionOrNull()?.message}")
-                    }
-                }
-            } finally {
-                downloadJobs.remove(file.name)
-                _uiState.update {
-                    it.copy(downloadProgressMap = it.downloadProgressMap - file.name)
+    /** Queues the selected files that are not on the phone yet, in list order, and leaves selection mode. */
+    fun downloadSelected() {
+        val state = _uiState.value
+        CameraFileActions.toDownload(state.cameraFiles, state.selectedCameraFiles).forEach { enqueueDownload(it) }
+        stopSelecting()
+    }
+
+    private fun enqueueDownload(file: CameraMediaFile) {
+        val state = _uiState.value
+        if (state.downloadProgressMap.containsKey(file.name) || file.name in state.queuedDownloads) return
+        downloadQueue.addLast(file)
+        _uiState.update { it.copy(queuedDownloads = it.queuedDownloads + file.name) }
+        if (queueRunner?.isActive != true) {
+            queueRunner = viewModelScope.launch {
+                while (true) {
+                    val next = downloadQueue.removeFirstOrNull() ?: break
+                    _uiState.update { it.copy(queuedDownloads = it.queuedDownloads - next.name) }
+                    // A child job, so cancelling one file leaves the queue running
+                    val job = launch { runCameraDownload(next) }
+                    downloadJobs[next.name] = job
+                    job.join()
                 }
             }
         }
-        downloadJobs[file.name] = job
+    }
+
+    private suspend fun runCameraDownload(file: CameraMediaFile) {
+        _uiState.update {
+            it.copy(downloadProgressMap = it.downloadProgressMap + (file.name to 0.0f))
+        }
+        try {
+            val result = repository.downloadCameraFile(file) { bytesRead, totalBytes ->
+                if (totalBytes > 0) {
+                    val progress = (bytesRead.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
+                    _uiState.update {
+                        it.copy(downloadProgressMap = it.downloadProgressMap + (file.name to progress))
+                    }
+                }
+            }
+            if (result.isSuccess) {
+                loadDownloadedFiles()
+                loadCameraFiles()
+            } else {
+                _uiState.update {
+                    it.copy(errorMessage = "Download failed: ${result.exceptionOrNull()?.message}")
+                }
+            }
+        } finally {
+            downloadJobs.remove(file.name)
+            _uiState.update {
+                it.copy(downloadProgressMap = it.downloadProgressMap - file.name)
+            }
+        }
     }
 
     fun importUsbFile(file: CameraMediaFile) {
@@ -331,11 +432,75 @@ class FootageViewModel(application: Application) : AndroidViewModel(application)
         downloadJobs[file.name] = job
     }
 
+    /** Takes a file out of the queue, or cancels it if it is the one downloading. */
     fun cancelTransfer(fileName: String) {
+        downloadQueue.removeAll { it.name == fileName }
         downloadJobs.remove(fileName)?.cancel()
         _uiState.update {
-            it.copy(downloadProgressMap = it.downloadProgressMap - fileName)
+            it.copy(
+                downloadProgressMap = it.downloadProgressMap - fileName,
+                queuedDownloads = it.queuedDownloads - fileName
+            )
         }
+    }
+
+    fun deleteSelectedFromCamera() {
+        val state = _uiState.value
+        deleteFromCamera(state.cameraFiles.filter { it.fileUrl in state.selectedCameraFiles })
+    }
+
+    fun deleteFromCamera(files: List<CameraMediaFile>) {
+        if (files.isEmpty() || _uiState.value.isDeleting) return
+        files.forEach { cancelTransfer(it.name) }
+        _uiState.update { it.copy(isDeleting = true) }
+        val target = cameraTarget()
+        viewModelScope.launch {
+            try {
+                val result = repository.deleteCameraFiles(files, target.host, target.network)
+                val outcome = CameraFileActions.deleteOutcome(files, result)
+                val urls = files.map { it.fileUrl }.toSet()
+                _uiState.update {
+                    it.copy(
+                        notice = outcome.notice,
+                        errorMessage = outcome.error,
+                        isSelecting = false,
+                        selectedCameraFiles = emptySet(),
+                        detailsFile = it.detailsFile?.takeUnless { open -> open.fileUrl in urls },
+                        detailLines = if (it.detailsFile?.fileUrl in urls) null else it.detailLines
+                    )
+                }
+                if (_uiState.value.detailsFile == null) detailsJob?.cancel()
+            } finally {
+                _uiState.update { it.copy(isDeleting = false) }
+            }
+            // Earlier batches may be gone even after a refusal, so the list is read again whatever happened
+            loadCameraJob?.cancel()
+            loadCameraFiles()
+        }
+    }
+
+    fun showDetails(file: CameraMediaFile) {
+        detailsJob?.cancel()
+        _uiState.update { it.copy(detailsFile = file, detailLines = null) }
+        val target = cameraTarget()
+        detailsJob = viewModelScope.launch {
+            val info = repository.cameraFileInfo(file, target.host, target.network)
+            val size = info.sizeBytes?.let { file.copy(sizeBytes = it).formattedSize }
+            val lines = CameraFileDetailLines.lines(info.details, size, file.isVideo)
+            _uiState.update {
+                // Closed, or another file opened, meanwhile
+                if (it.detailsFile?.fileUrl == file.fileUrl) it.copy(detailLines = lines) else it
+            }
+        }
+    }
+
+    fun closeDetails() {
+        detailsJob?.cancel()
+        _uiState.update { it.copy(detailsFile = null, detailLines = null) }
+    }
+
+    fun dismissNotice() {
+        _uiState.update { it.copy(notice = null) }
     }
 
     fun deleteDownloadedFile(file: CameraMediaFile) {

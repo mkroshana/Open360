@@ -25,7 +25,9 @@ data class CameraMediaFile(
     val companionGpxUri: String? = null,
     val companionFitUri: String? = null,
     // A camera video's low-resolution copy (.lrv) on the camera, for previews
-    val previewUrl: String? = null
+    val previewUrl: String? = null,
+    // For a file on the camera: the paths there that make it up, a clip's with its copy's
+    val cameraPaths: List<String> = emptyList()
 ) {
     val hasCompanionFit: Boolean get() = companionFitUri != null
 

@@ -1,0 +1,73 @@
+package com.open360.ui.footage
+
+import com.open360.core.control.CameraDeleteResult
+import com.open360.core.model.CameraMediaFile
+
+/** Which of the camera's files the Camera tab lists. */
+enum class CameraFileFilter(val label: String) {
+    ALL("All"),
+    VIDEOS("Videos"),
+    PHOTOS("Photos")
+}
+
+/** What to tell the owner after a delete: a plain notice, an error, or neither. */
+data class DeleteOutcome(val notice: String?, val error: String?)
+
+/** The decisions behind the Camera tab's file tools, kept apart from the screen so they can be tested. */
+object CameraFileActions {
+
+    private const val MAX_NAMES = 3
+
+    /** The files the [filter] shows, in list order. */
+    fun shown(files: List<CameraMediaFile>, filter: CameraFileFilter): List<CameraMediaFile> = when (filter) {
+        CameraFileFilter.ALL -> files
+        CameraFileFilter.VIDEOS -> files.filter { it.isVideo }
+        CameraFileFilter.PHOTOS -> files.filter { !it.isVideo }
+    }
+
+    /** The selected files not yet on the phone, in list order. [selectedKeys] are file URLs. */
+    fun toDownload(files: List<CameraMediaFile>, selectedKeys: Set<String>): List<CameraMediaFile> =
+        files.filter { it.fileUrl in selectedKeys && !it.isImported }
+
+    /** The confirmation shown before files are removed from the camera's card. */
+    fun deleteQuestion(files: List<CameraMediaFile>): String {
+        val what = if (files.size == 1) files.first().name else "${files.size} files"
+        val question = "Remove $what from the camera's card? This cannot be undone."
+        val notOnPhone = files.count { !it.isImported }
+        val warning = when {
+            notOnPhone == 0 -> null
+            files.size == 1 -> "It is not downloaded to this phone."
+            notOnPhone == files.size -> "None of them are downloaded to this phone."
+            notOnPhone == 1 -> "1 of them is not downloaded to this phone."
+            else -> "$notOnPhone of them are not downloaded to this phone."
+        }
+        return if (warning == null) question else "$question $warning"
+    }
+
+    /**
+     * The words for what the camera did with a delete. An entry counts as deleted only when every
+     * path that makes it up is among the paths the camera no longer lists.
+     */
+    fun deleteOutcome(files: List<CameraMediaFile>, result: CameraDeleteResult): DeleteOutcome = when (result) {
+        CameraDeleteResult.NoAnswer ->
+            DeleteOutcome(null, "The camera did not answer. Check the list to see what was deleted.")
+        is CameraDeleteResult.Refused ->
+            DeleteOutcome(null, "The camera refused to delete (status ${result.status})")
+        CameraDeleteResult.Unconfirmed ->
+            DeleteOutcome("The camera took the delete, but its file list could not be read to confirm it.", null)
+        is CameraDeleteResult.Checked -> {
+            val removed = result.removed.toHashSet()
+            val kept = files.filterNot { file -> file.cameraPaths.isNotEmpty() && file.cameraPaths.all { it in removed } }
+            if (kept.isEmpty()) {
+                val what = if (files.size == 1) files.first().name else "${files.size} files"
+                DeleteOutcome("Deleted $what from the camera", null)
+            } else {
+                val names = kept.take(MAX_NAMES).joinToString(", ") { it.name }
+                val more = kept.size - MAX_NAMES
+                val tail = if (more > 0) " and $more more" else ""
+                val message = if (files.size == 1) "The camera kept $names" else "The camera kept ${kept.size} of ${files.size} files: $names$tail"
+                DeleteOutcome(null, message)
+            }
+        }
+    }
+}
