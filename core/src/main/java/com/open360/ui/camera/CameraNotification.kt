@@ -115,7 +115,11 @@ class CameraAlertTracker {
         val wasLinked = last.connectionStatus == BleConnectionStatus.CONNECTED
         val linked = now.connectionStatus == BleConnectionStatus.CONNECTED
 
-        if (wasLinked && last.isRecording && !linked && !linkLossExpected) lostWhileRecording = true
+        // A camera switched off or carried out of reach stops answering before its link ends:
+        // the app first marks it off, with its recording over, while still linked, and the link
+        // ends only after that (seen on a GO 3S, 2026-12-11). Either order is a link lost
+        val stillAnswering = linked && now.isCameraAwake
+        if (wasLinked && last.isRecording && !stillAnswering && !linkLossExpected) lostWhileRecording = true
         if (lostWhileRecording) {
             if (linked && now.isCameraAwake) {
                 lostWhileRecording = false

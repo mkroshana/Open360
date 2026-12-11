@@ -169,6 +169,27 @@ class CameraNotificationTest {
     }
 
     @Test
+    fun aCameraThatGoesSilentDuringARecordingBeforeItsLinkEndsIsRaised() {
+        // What the app holds once the camera has not answered for a while: linked, the camera
+        // off and its recording over. The link ends after that
+        val silent = BleCameraState(connectionStatus = BleConnectionStatus.CONNECTED)
+        val raised = alerts(on(isRecording = true), silent, BleCameraState())
+        assertEquals(listOf(emptyList(), emptyList(), listOf(CameraAlert.LINK_LOST)), raised)
+    }
+
+    @Test
+    fun aCameraThatGoesSilentAndAnswersAgainRaisesNothing() {
+        val silent = BleCameraState(connectionStatus = BleConnectionStatus.CONNECTED)
+        val raised = alerts(on(isRecording = true), silent, on(), BleCameraState())
+        assertEquals(List(4) { emptyList<CameraAlert>() }, raised)
+    }
+
+    @Test
+    fun aRecordingStoppedOnTheCameraRaisesNothingWhenTheLinkLaterEnds() {
+        assertEquals(List(3) { emptyList<CameraAlert>() }, alerts(on(isRecording = true), on(), BleCameraState()))
+    }
+
+    @Test
     fun aLinkThatEndsWithNoRecordingRaisesNothing() {
         assertEquals(listOf(emptyList<CameraAlert>(), emptyList()), alerts(on(), BleCameraState()))
     }
