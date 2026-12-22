@@ -10,6 +10,9 @@ enum class CameraFileFilter(val label: String) {
     PHOTOS("Photos")
 }
 
+/** What the camera's list begins with: the filter it shows and the URL of the first file under it. */
+data class ListTop(val filter: CameraFileFilter, val firstFile: String?)
+
 /** What to tell the owner after a delete: a plain notice, an error, or neither. */
 data class DeleteOutcome(val notice: String?, val error: String?)
 
@@ -24,6 +27,14 @@ object CameraFileActions {
         CameraFileFilter.VIDEOS -> files.filter { it.isVideo }
         CameraFileFilter.PHOTOS -> files.filter { !it.isVideo }
     }
+
+    /**
+     * Whether the list goes to its first file. By itself it keeps its place by file, which leaves the
+     * newer files another filter shows, or a clip just recorded, out of sight above it. A list that has
+     * been scrolled ([isAtTop] is false) stays where it is when a new file arrives.
+     */
+    fun goesToTop(before: ListTop, now: ListTop, isAtTop: Boolean): Boolean =
+        before.filter != now.filter || (isAtTop && before.firstFile != now.firstFile)
 
     /** The selected files not yet on the phone, in list order. [selectedKeys] are file URLs. */
     fun toDownload(files: List<CameraMediaFile>, selectedKeys: Set<String>): List<CameraMediaFile> =

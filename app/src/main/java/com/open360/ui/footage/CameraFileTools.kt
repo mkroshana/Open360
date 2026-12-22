@@ -33,6 +33,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -56,6 +57,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -103,6 +105,16 @@ internal fun CameraFileList(
     val shown = remember(files, filter) { CameraFileActions.shown(files, filter) }
     val reducedMotion = rememberReducedMotion()
 
+    val listState = rememberLazyListState()
+    val top = ListTop(filter, shown.firstOrNull()?.fileUrl)
+    val lastTop = remember { arrayOf(top) }
+    // Before the list is laid out with its new files, so it is never seen at its old place
+    SideEffect {
+        val isAtTop = listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0
+        if (CameraFileActions.goesToTop(lastTop[0], top, isAtTop)) listState.requestScrollToItem(0)
+        lastTop[0] = top
+    }
+
     Column(modifier = Modifier.fillMaxSize()) {
         CameraFileToolsRow(
             filter = filter,
@@ -139,6 +151,7 @@ internal fun CameraFileList(
                 }
             } else {
                 LazyColumn(
+                    state = listState,
                     modifier = Modifier.fillMaxSize(),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                     contentPadding = PaddingValues(start = 16.dp, top = 8.dp, end = 16.dp, bottom = 16.dp)

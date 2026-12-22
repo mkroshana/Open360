@@ -26,6 +26,25 @@ class CameraFileActionsTest {
     }
 
     @Test
+    fun anotherFilterStartsAtItsFirstFile() {
+        val all = ListTop(CameraFileFilter.ALL, "http://cam/9")
+        val videos = ListTop(CameraFileFilter.VIDEOS, "http://cam/6")
+        assertEquals(true, CameraFileActions.goesToTop(all, videos, isAtTop = true))
+        assertEquals(true, CameraFileActions.goesToTop(videos, all, isAtTop = true))
+        assertEquals("also from further down", true, CameraFileActions.goesToTop(videos, all, isAtTop = false))
+        assertEquals(true, CameraFileActions.goesToTop(all, ListTop(CameraFileFilter.PHOTOS, null), isAtTop = true))
+    }
+
+    @Test
+    fun aNewFileIsShownUnlessTheListHasBeenScrolled() {
+        val before = ListTop(CameraFileFilter.ALL, "http://cam/9")
+        val now = ListTop(CameraFileFilter.ALL, "http://cam/10")
+        assertEquals(true, CameraFileActions.goesToTop(before, now, isAtTop = true))
+        assertEquals(false, CameraFileActions.goesToTop(before, now, isAtTop = false))
+        assertEquals("nothing new", false, CameraFileActions.goesToTop(before, before, isAtTop = true))
+    }
+
+    @Test
     fun toDownloadKeepsListOrderAndSkipsImported() {
         val files = listOf(clip(1), clip(2, imported = true), clip(3), clip(4))
         val picked = CameraFileActions.toDownload(files, setOf("http://cam/4", "http://cam/2", "http://cam/1"))
