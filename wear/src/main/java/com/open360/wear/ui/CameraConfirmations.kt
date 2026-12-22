@@ -13,6 +13,7 @@ import androidx.wear.compose.material3.ConfirmationDialogDefaults
 import androidx.wear.compose.material3.FailureConfirmationDialog
 import androidx.wear.compose.material3.SuccessConfirmationDialog
 import androidx.wear.compose.material3.confirmationDialogCurvedText
+import com.open360.core.ble.BleCameraState
 import com.open360.core.ble.BleConnectionStatus
 import com.open360.ui.camera.CameraViewModel
 import kotlinx.coroutines.flow.first
@@ -30,6 +31,13 @@ private const val CONFIRMATION_MS = 2500L
 
 // The camera names the saved clip about 0.6 s after it reports the recording stopped
 private const val WAIT_FOR_SAVED_CLIP_MS = 2500L
+
+/**
+ * Whether a recording that is no longer seen running was lost with its camera, not stopped: the
+ * link has ended, or the camera has stopped answering on it, which can be noticed a little sooner.
+ */
+internal fun cameraIsLost(ble: BleCameraState): Boolean =
+    ble.connectionStatus != BleConnectionStatus.CONNECTED || !ble.isCameraAwake
 
 /**
  * Confirms what the camera has done, as the camera reports it rather than when it is asked: a
@@ -65,7 +73,7 @@ fun CameraConfirmations(viewModel: CameraViewModel) {
             show(Confirmation("Recording", success = true))
             return@LaunchedEffect
         }
-        if (viewModel.uiState.value.bleState.connectionStatus != BleConnectionStatus.CONNECTED) {
+        if (cameraIsLost(viewModel.uiState.value.bleState)) {
             WearHaptics.trigger(context, WearHapticPattern.FAILURE)
             show(Confirmation("Camera Link Lost", success = false, isConnectionFailure = true))
             return@LaunchedEffect
