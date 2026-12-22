@@ -456,10 +456,226 @@ class GpsRemoteBleManagerTest {
         assertEquals(200, pending.await()!!.status)
     }
 
+    private val videoStarting = bleMessagePacket(
+        Go2BleProtocol.NOTIF_PERIODIC_STATUS,
+        1,
+        encodeVarintField(1, Go2BleProtocol.CAPTURE_STEP_VIDEO_STARTING) + encodeVarintField(4, FREEFRAME_CAPTURE_STATE)
+    )
+
+    /**
+     * The camera is heard from again and answers the status request that follows: its capture
+     * state and how long it has been recording. The clock stands still in these tests, so a
+     * recording's start is worked back from 0.
+     */
+    private fun answersAgain(
+        manager: GpsRemoteBleManager,
+        queued: MutableList<Go2BleProtocol.DecodedInnerMessage>,
+        captureState: Int,
+        recordedSeconds: Int
+    ) {
+        queued.clear()
+        manager.handleIncomingNotification(bleMessagePacket(Go2BleProtocol.NOTIF_CAM_WIFI_START, 2))
+        answerCaptureStatusRequest(manager, queued, captureState, recordedSeconds)
+    }
+
+    /** The camera answers the one status request that is [queued]. */
+    private fun answerCaptureStatusRequest(
+        manager: GpsRemoteBleManager,
+        queued: List<Go2BleProtocol.DecodedInnerMessage>,
+        captureState: Int,
+        recordedSeconds: Int
+    ) {
+        val asked = queued.single { it.commandCode == Go2BleProtocol.CMD_GET_CURRENT_CAPTURE_STATUS }
+        val status = encodeVarintField(1, captureState) + encodeVarintField(2, recordedSeconds)
+        manager.handleIncomingNotification(
+            bleMessagePacket(0xC8, asked.sequence, byteArrayOf(0x0a, status.size.toByte()) + status)
+        )
+    }
+
+    @Test
+    fun aCameraMarkedAsOffJustBeforeItsLinkEndsIsReconnectedTo() {
+        val (manager, _) = createManager()
+        manager.handleIncomingNotification(videoStarting)
+
+        // The order seen on a GO 3S on 2026-12-11: silent for 7 s, and the link ended 0.04 s later
+        manager.onCameraSilent()
+        assertFalse(manager.state.value.isCameraAwake)
+        assertTrue(manager.shouldReconnect())
+        // A link the camera has not answered on is left as it is
+        assertFalse(manager.shouldReconnect())
+    }
+
+    private fun addGpsRecords(manager: GpsRemoteBleManager, count: Int) = repeat(count) {
+        manager.addGpsFix(1_760_000_000_000L + it * 100L, 6.9, 79.9, 10.0, 90.0, 5.0)
+    }
+
+    /** Asserts how many GPS records are waiting. The writer, with no link to write on, puts back what it takes. */
+    private fun assertWaiting(expected: Int, manager: GpsRemoteBleManager) {
+        val giveUpAt = System.nanoTime() + 2_000_000_000L
+        while (manager.gpsBacklog() != expected && System.nanoTime() < giveUpAt) Thread.sleep(5)
+        assertEquals(expected, manager.gpsBacklog())
+    }
+
+    private fun captureStatus(captureState: Int) =
+        bleMessagePacket(Go2BleProtocol.NOTIF_CURRENT_CAPTURE_STATUS, 3, encodeVarintField(1, captureState))
+
+    @Test
+    fun aRecordingLostWithTheCameraGoesOnFromWhereItsGpsWas() {
+        val (manager, queued) = createManager()
+        manager.handleIncomingNotification(videoStarting)
+        assertEquals(0L, manager.state.value.gpsStreamStartAtMs)
+        addGpsRecords(manager, 3)
+
+        manager.onCameraSilent()
+        assertNull(manager.state.value.gpsStreamStartAtMs)
+        assertEquals(0L, manager.state.value.heldStreamStartAtMs)
+        assertFalse(manager.state.value.isRecording)
+        // One that was being made as the camera went silent is kept with the others
+        addGpsRecords(manager, 1)
+        assertWaiting(4, manager)
+
+        // Worked back from the 2 s it reports, the recording started 3.5 s ago: the same one
+        answersAgain(manager, queued, FREEFRAME_CAPTURE_STATE, recordedSeconds = 2)
+        val found = manager.state.value
+        assertEquals(0L, found.gpsStreamStartAtMs)
+        assertNull(found.heldStreamStartAtMs)
+        assertTrue(found.isRecording)
+        assertEquals(2, found.joinedRecordingSeconds)
+        assertWaiting(4, manager)
+        manager.disconnect()
+    }
+
+    @Test
+    fun aRecordingIsTheSameWhenItBeganBeforeTheCameraWasLastHeard() {
+        fun same(foundStart: Long, streamStart: Long, lastHeard: Long) =
+            GpsRemoteBleManager.isSameRecording(foundStart, streamStart, lastHeard)
+
+        // Streamed from 10 s, heard until 100 s
+        assertTrue(same(11_600L, streamStart = 10_000L, lastHeard = 100_000L))
+        // A long recording is saved as more than one file, and the count may start again with each
+        assertTrue(same(60_000L, streamStart = 10_000L, lastHeard = 100_000L))
+        // Begun while the camera was out of hearing: another one
+        assertFalse(same(104_500L, streamStart = 10_000L, lastHeard = 100_000L))
+        // Lost as it was being started, before the camera had said anything
+        assertTrue(same(102_300L, streamStart = 100_000L, lastHeard = 98_000L))
+    }
+
+    @Test
+    fun aLostRecordingFoundEndedIsForgotten() {
+        val (manager, queued) = createManager()
+        manager.handleIncomingNotification(videoStarting)
+        addGpsRecords(manager, 3)
+        manager.onCameraSilent()
+
+        answersAgain(manager, queued, captureState = 0, recordedSeconds = 0)
+        assertNull(manager.state.value.gpsStreamStartAtMs)
+        assertNull(manager.state.value.heldStreamStartAtMs)
+        assertFalse(manager.state.value.isRecording)
+        assertWaiting(0, manager)
+        manager.disconnect()
+    }
+
+    @Test
+    fun aRecordingFoundRunningWithNoneLostIsJoinedFromItsStart() {
+        val (manager, queued) = createManager()
+        manager.onCameraSilent()
+
+        answersAgain(manager, queued, FREEFRAME_CAPTURE_STATE, recordedSeconds = 60)
+        assertEquals(-61_500L, manager.state.value.gpsStreamStartAtMs)
+        manager.disconnect()
+    }
+
+    @Test
+    fun aLostRecordingIsKeptWhenASilentLinkIsLetGoButNotWhenARunningOneIs() {
+        val (manager, _) = createManager()
+        manager.handleIncomingNotification(videoStarting)
+        addGpsRecords(manager, 3)
+        manager.onCameraSilent()
+        manager.disconnect()
+        assertEquals(0L, manager.state.value.heldStreamStartAtMs)
+        assertWaiting(3, manager)
+
+        // Disconnected by hand during a recording: nothing is kept of it
+        val (other, _) = createManager()
+        other.handleIncomingNotification(videoStarting)
+        addGpsRecords(other, 3)
+        other.disconnect()
+        assertNull(other.state.value.gpsStreamStartAtMs)
+        assertNull(other.state.value.heldStreamStartAtMs)
+        assertWaiting(0, other)
+    }
+
+    @Test
+    fun aCameraGoingSilentTwiceKeepsTheRecordingItWasRunning() {
+        val (manager, _) = createManager()
+        manager.handleIncomingNotification(videoStarting)
+        manager.onCameraSilent()
+        manager.onCameraSilent()
+        assertEquals(0L, manager.state.value.heldStreamStartAtMs)
+    }
+
+    @Test
+    fun aStopTheCameraConfirmsEndsTheRecordingsGps() {
+        val (manager, _) = createManager()
+        manager.handleIncomingNotification(videoStarting)
+        addGpsRecords(manager, 3)
+
+        manager.stopRecording()
+        assertNull(manager.state.value.gpsStreamStartAtMs)
+        assertEquals(0L, manager.state.value.heldStreamStartAtMs)
+        // Its report of the recording can still arrive, and does not start the GPS again
+        manager.handleIncomingNotification(captureStatus(FREEFRAME_CAPTURE_STATE))
+        assertNull(manager.state.value.gpsStreamStartAtMs)
+        assertWaiting(3, manager)
+
+        manager.handleIncomingNotification(captureStatus(0))
+        assertNull(manager.state.value.gpsStreamStartAtMs)
+        assertNull(manager.state.value.heldStreamStartAtMs)
+        assertWaiting(0, manager)
+        manager.disconnect()
+    }
+
+    @Test
+    fun aRecordingStillRunningAfterAStopThatDidNotGetThroughKeepsItsGps() {
+        val (manager, queued) = createManager()
+        manager.handleIncomingNotification(videoStarting)
+        addGpsRecords(manager, 3)
+        manager.stopRecording()
+        manager.onCameraSilent()
+
+        answersAgain(manager, queued, FREEFRAME_CAPTURE_STATE, recordedSeconds = 2)
+        assertEquals(0L, manager.state.value.gpsStreamStartAtMs)
+        assertTrue(manager.state.value.isRecording)
+        assertWaiting(3, manager)
+        manager.disconnect()
+    }
+
+    @Test
+    fun aRecordingTheCameraRefusesToStopKeepsItsGps() {
+        val (manager, queued) = createManager()
+        manager.handleIncomingNotification(videoStarting)
+        addGpsRecords(manager, 3)
+        manager.stopRecording()
+        val stop = queued.single { it.commandCode == Go2BleProtocol.CMD_STOP_CAPTURE }
+
+        queued.clear()
+        manager.handleIncomingNotification(bleMessagePacket(500, stop.sequence))
+        answerCaptureStatusRequest(manager, queued, FREEFRAME_CAPTURE_STATE, recordedSeconds = 2)
+        assertEquals(0L, manager.state.value.gpsStreamStartAtMs)
+        assertTrue(manager.state.value.isRecording)
+        assertWaiting(3, manager)
+        manager.disconnect()
+    }
+
     @Test
     fun commandChannelLimitIsOneNotificationLessTheHeaders() {
         val (manager, _) = createManager()
         // Before the MTU is raised from 23 nothing fits
         assertEquals(0, manager.commandChannel.maxReplyBodyBytes)
+    }
+
+    private companion object {
+        // CameraCaptureState of a FreeFrame Video (PRO) recording
+        const val FREEFRAME_CAPTURE_STATE = 17
     }
 }

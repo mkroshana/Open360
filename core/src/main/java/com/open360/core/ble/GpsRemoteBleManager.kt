@@ -31,6 +31,7 @@ import androidx.core.content.edit
 import com.open360.core.control.CameraCommandChannel
 import com.open360.core.control.CameraReply
 import com.open360.core.gps.GpsSendPacer
+import com.open360.core.gps.GpsSendQueue
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -107,6 +108,9 @@ data class BleCameraState(
     // SystemClock.elapsedRealtime() from which the current recording's GPS is streamed, a little
     // before its first video frame; null when idle
     val gpsStreamStartAtMs: Long? = null,
+    // The same, of a recording that is sent no more GPS but may still be running: the camera has
+    // stopped answering, its link has ended, or it has not confirmed a stop; null otherwise
+    val heldStreamStartAtMs: Long? = null,
     // Photos the camera has answered taking, or refused, on this run of the app: each count goes
     // up once per answer, so a screen can confirm every photo
     val photosTaken: Int = 0,
@@ -220,6 +224,10 @@ class GpsRemoteBleManager(private val context: Context) {
         // is streamed from this much further back, so from before its first frame.
         private const val JOINED_RECORDING_STREAM_EXTRA_MS = 1500L
 
+        // Worked back from those whole seconds, a recording's start comes out up to about 2 s later
+        // than the one its GPS is streamed from, so this much is allowed (isSameRecording)
+        private const val SAME_RECORDING_MARGIN_MS = 3000L
+
         // How long the camera's Bluetooth is given to answer the wake-up authorization, and
         // then the camera to switch on. With the Insta360 app these took 0.3 s and 2.1 s.
         private const val WAKE_REPLY_MS = 3000L
@@ -274,6 +282,15 @@ class GpsRemoteBleManager(private val context: Context) {
         private const val CLOCK_SET_SETTLE_MS = 1500L
 
         val CCCD_UUID: UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
+
+        /**
+         * Whether the recording a camera is found running, which began at about [foundStartAtMs],
+         * is the one whose GPS stream, from [streamStartAtMs], was held. The camera makes one at a
+         * time, so one that began before it was last heard running the other, at [lastHeardAtMs],
+         * is that same one, whatever its count of the time recorded has done since.
+         */
+        internal fun isSameRecording(foundStartAtMs: Long, streamStartAtMs: Long, lastHeardAtMs: Long): Boolean =
+            foundStartAtMs <= maxOf(streamStartAtMs, lastHeardAtMs) + SAME_RECORDING_MARGIN_MS
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -348,7 +365,7 @@ class GpsRemoteBleManager(private val context: Context) {
     private var lastVideoSubMode = 0
     @Volatile
     internal var onPacketQueuedForTesting: ((ByteArray) -> Unit)? = null
-    private val gpsQueue = ConcurrentLinkedQueue<ByteArray>()
+    private val gpsQueue = GpsSendQueue(MAX_QUEUED_GPS_RECORDS)
     // Completed by the camera's answer to the wake-up authorization
     @Volatile
     private var wakeReply: CompletableDeferred<Boolean>? = null
@@ -378,12 +395,18 @@ class GpsRemoteBleManager(private val context: Context) {
     // Requests made through request(), waiting for their reply, by sequence number
     private val commandReplies = ConcurrentHashMap<Int, CompletableDeferred<CameraReply?>>()
 
-    // When the camera first answered on the current link, null until it does, and whether the
-    // link was opened by an automatic reconnection
+    // When the camera first answered on the current link, null until it does and once it has gone
+    // silent; the same kept until the link ends, which decides whether it is opened again; and
+    // whether the link was opened by an automatic reconnection
     @Volatile
     private var answeringSinceMs: Long? = null
     @Volatile
+    private var lastAnsweringSinceMs: Long? = null
+    @Volatile
     private var linkIsReconnect = false
+    // When the camera was last heard before its recording's GPS was held (holdStream)
+    @Volatile
+    private var heardBeforeHoldAtMs = 0L
 
     // GPS time of a moment on the elapsedRealtime clock, from the phone's fixes; null before any
     @Volatile
@@ -656,31 +679,39 @@ class GpsRemoteBleManager(private val context: Context) {
                 if (wakeInProgress || answeringSinceMs == null) continue
                 queuePacket(Go2BleProtocol.buildKeepAlivePacket())
                 if (_state.value.isCameraAwake && SystemClock.elapsedRealtime() - lastHeardAtMs > CAMERA_SILENT_MS) {
-                    Log.w(TAG, "Camera has stopped answering")
-                    clockJob?.cancel()
-                    captureChangeTimeoutJob?.cancel()
-                    markRecordingStop()
-                    forgetPhotoInProgress()
-                    statusRequested = false
-                    answeringSinceMs = null
-                    synchronized(subModeLock) {
-                        forgetPendingReplies()
-                        _state.update {
-                            it.copy(
-                                isCameraAwake = false,
-                                isRecording = false,
-                                isCaptureStarting = false,
-                                isCaptureStopping = false,
-                                isTakingPhoto = false,
-                                batteryPercent = null,
-                                isCharging = false,
-                                cameraClockOffsetMs = null,
-                                isCameraWifiReady = false,
-                                details = CameraDetails()
-                            )
-                        }
-                    }
+                    onCameraSilent()
                 }
+            }
+        }
+    }
+
+    /**
+     * The camera has not answered for a while and is taken to be off. A link lost with it ends at
+     * about the same time, before this is noticed or after it.
+     */
+    internal fun onCameraSilent() {
+        Log.w(TAG, "Camera has stopped answering")
+        clockJob?.cancel()
+        captureChangeTimeoutJob?.cancel()
+        holdStream()
+        forgetPhotoInProgress()
+        statusRequested = false
+        answeringSinceMs = null
+        synchronized(subModeLock) {
+            forgetPendingReplies()
+            _state.update {
+                it.copy(
+                    isCameraAwake = false,
+                    isRecording = false,
+                    isCaptureStarting = false,
+                    isCaptureStopping = false,
+                    isTakingPhoto = false,
+                    batteryPercent = null,
+                    isCharging = false,
+                    cameraClockOffsetMs = null,
+                    isCameraWifiReady = false,
+                    details = CameraDetails()
+                )
             }
         }
     }
@@ -703,6 +734,7 @@ class GpsRemoteBleManager(private val context: Context) {
         discoveredModel: Insta360CameraModel? = null
     ) {
         answeringSinceMs = null
+        lastAnsweringSinceMs = null
         linkIsReconnect = isReconnect
         val safeName = discoveredName.ifEmpty { device.name ?: "Insta360 Camera" }
         val tokens = safeName.trim().split("\\s+".toRegex())
@@ -715,6 +747,8 @@ class GpsRemoteBleManager(private val context: Context) {
             it.copy(
                 connectionStatus = BleConnectionStatus.CONNECTING,
                 isLinkIdle = false,
+                // Another camera's recording is not the one it was held for
+                heldStreamStartAtMs = if (device.address == it.deviceAddress) it.heldStreamStartAtMs else null,
                 deviceName = safeName,
                 deviceAddress = device.address,
                 cameraModel = discoveredModel ?: it.cameraModel ?: Insta360CameraModel.resolveByIdentity(deviceName = safeName)
@@ -731,10 +765,11 @@ class GpsRemoteBleManager(private val context: Context) {
      * Whether the link that has just dropped is to be opened again by itself, as [ReconnectPolicy]
      * decides. Anything it does not reconnect ends as it always has, disconnected.
      */
-    private fun shouldReconnect(): Boolean {
-        val answeredAt = answeringSinceMs
+    internal fun shouldReconnect(): Boolean {
+        val answeredAt = lastAnsweringSinceMs
         val wasReconnect = linkIsReconnect
         answeringSinceMs = null
+        lastAnsweringSinceMs = null
         linkIsReconnect = false
         val now = SystemClock.elapsedRealtime()
         if (answeredAt != null) {
@@ -817,7 +852,8 @@ class GpsRemoteBleManager(private val context: Context) {
                 gpsFlushRetry?.cancel()
                 pendingWriteAck?.complete(false)
                 drainWriteQueue()
-                markRecordingStop()
+                gpsQueue.onLinkEnded()
+                holdStream()
                 forgetPhotoInProgress()
                 registrationJob?.cancel()
                 clockJob?.cancel()
@@ -1346,9 +1382,11 @@ class GpsRemoteBleManager(private val context: Context) {
         }
     }
 
-    /** Whether a recording is starting or running, when the camera's clock must not be changed. */
+    /** Whether a recording is starting or may be running, when the camera's clock must not be changed. */
     private fun isCapturing(): Boolean =
-        _state.value.let { it.isRecording || it.isCaptureStarting || it.gpsStreamStartAtMs != null }
+        _state.value.let {
+            it.isRecording || it.isCaptureStarting || it.gpsStreamStartAtMs != null || it.heldStreamStartAtMs != null
+        }
 
     /**
      * Asks for the camera's clock [CLOCK_READINGS] times, across its ticks, and works out how far
@@ -1439,6 +1477,7 @@ class GpsRemoteBleManager(private val context: Context) {
         lastHeardAtMs = SystemClock.elapsedRealtime()
         if (answeringSinceMs == null) {
             answeringSinceMs = lastHeardAtMs
+            lastAnsweringSinceMs = lastHeardAtMs
             _state.update { it.copy(isLinkIdle = false) }
         }
         if (!_state.value.isCameraAwake) {
@@ -1817,15 +1856,20 @@ class GpsRemoteBleManager(private val context: Context) {
      * The camera's answer to the capture status request sent on connecting. If it is already
      * recording, the GPS stream starts from before the clip's first frame, worked back from the
      * time recorded so far, so the part that was missed is sent too, as records without a fix
-     * where there are no remembered fixes.
+     * where there are no remembered fixes. A recording whose stream was held goes on from where
+     * it was instead.
      */
     private fun onCaptureStatusReply(reply: Go2BleProtocol.CaptureStatusReply) {
         Log.i(TAG, "Capture status on connecting: state=${reply.captureState}, recorded ${reply.captureSeconds} s")
-        if (!Go2BleProtocol.isRecordingCaptureState(reply.captureState)) return
+        if (!Go2BleProtocol.isRecordingCaptureState(reply.captureState)) {
+            forgetHeldStream()
+            return
+        }
         // A start notice may have arrived in the meantime; then the start was seen after all
         if (_state.value.gpsStreamStartAtMs != null) return
 
-        markRecordingStart(-(reply.captureSeconds * 1000L + JOINED_RECORDING_STREAM_EXTRA_MS))
+        val startInMs = -(reply.captureSeconds * 1000L + JOINED_RECORDING_STREAM_EXTRA_MS)
+        if (!carryOnHeldStream(SystemClock.elapsedRealtime() + startInMs)) markRecordingStart(startInMs)
         _state.update {
             it.copy(
                 isRecording = true,
@@ -1850,7 +1894,9 @@ class GpsRemoteBleManager(private val context: Context) {
                 markRecordingStop()
             } else {
                 val current = _state.value
-                if (current.gpsStreamStartAtMs == null && current.joinedRecordingSeconds == null) {
+                if (current.gpsStreamStartAtMs == null && current.joinedRecordingSeconds == null &&
+                    current.heldStreamStartAtMs == null
+                ) {
                     // Recording without the start notice having been seen
                     markRecordingStart(-STREAM_START_BEFORE_CAPTURE_STATUS_MS)
                 }
@@ -1866,14 +1912,16 @@ class GpsRemoteBleManager(private val context: Context) {
      */
     private fun markRecordingStart(startInMs: Long) {
         val startAt = SystemClock.elapsedRealtime() + startInMs
+        gpsQueue.clear()
         _state.update {
-            it.copy(gpsStreamStartAtMs = startAt, lastVideoFile = null, lastVideoSeconds = null)
+            it.copy(gpsStreamStartAtMs = startAt, heldStreamStartAtMs = null, lastVideoFile = null, lastVideoSeconds = null)
         }
         Log.i(TAG, "Recording start, GPS streamed from $startInMs ms from now")
     }
 
     private fun markRecordingStop() {
-        if (_state.value.gpsStreamStartAtMs != null) {
+        val current = _state.value
+        if (current.gpsStreamStartAtMs != null || current.heldStreamStartAtMs != null) {
             Log.i(TAG, "Recording stop")
             // Read again for the next recording, in case the clock has drifted or been set
             if (cameraIsOn()) scheduleClockSync()
@@ -1881,11 +1929,53 @@ class GpsRemoteBleManager(private val context: Context) {
         _state.update {
             it.copy(
                 gpsStreamStartAtMs = null,
+                heldStreamStartAtMs = null,
                 joinedRecordingSeconds = null,
                 details = it.details.copy(recordingState = null)
             )
         }
         gpsQueue.clear()
+    }
+
+    /**
+     * Stops sending the recording's GPS while it may still be running: the camera has stopped
+     * answering, its link has ended, or it has been told to stop, which may not get through. The
+     * records that have not reached it are kept until it says whether the recording goes on.
+     */
+    private fun holdStream() {
+        if (_state.value.gpsStreamStartAtMs == null) return
+        Log.i(TAG, "GPS stream held until the camera says whether its recording goes on")
+        heardBeforeHoldAtMs = lastHeardAtMs
+        _state.update {
+            // The silence and the link's end can be noticed at the same moment, on two threads
+            val startAt = it.gpsStreamStartAtMs ?: return@update it
+            it.copy(
+                gpsStreamStartAtMs = null,
+                heldStreamStartAtMs = startAt,
+                joinedRecordingSeconds = null,
+                details = it.details.copy(recordingState = null)
+            )
+        }
+    }
+
+    /**
+     * Goes on with the held GPS stream when the recording the camera is running, which began at
+     * about [startedAtMs], is the one it was held for. Sent again from the beginning instead, as
+     * for a recording joined late, the clip would hold the first part twice, which puts the rest
+     * in the wrong place. Returns false when it is another recording, or no stream is held.
+     */
+    private fun carryOnHeldStream(startedAtMs: Long): Boolean {
+        val heldStart = _state.value.heldStreamStartAtMs ?: return false
+        if (!isSameRecording(startedAtMs, heldStart, heardBeforeHoldAtMs)) return false
+        Log.i(TAG, "The same recording is still running: its GPS goes on, with ${gpsQueue.size} records waiting")
+        _state.update { it.copy(gpsStreamStartAtMs = heldStart, heldStreamStartAtMs = null) }
+        writeChannel.trySend(gpsReady)
+        return true
+    }
+
+    /** Drops a held GPS stream: its recording has ended, or the other device sends its GPS now. */
+    fun forgetHeldStream() {
+        if (_state.value.heldStreamStartAtMs != null) markRecordingStop()
     }
 
     private fun queuePacket(packet: ByteArray) {
@@ -1896,13 +1986,20 @@ class GpsRemoteBleManager(private val context: Context) {
         writeChannel.trySend(packet)
     }
 
+    /**
+     * What became of a write: confirmed by the camera's Bluetooth, sent but not confirmed in time,
+     * or not sent, as the phone's refuses it while the one before is held up and fails it when the
+     * link ends.
+     */
+    private enum class WriteResult { CONFIRMED, UNCONFIRMED, NOT_SENT }
+
     @SuppressLint("MissingPermission")
-    private suspend fun performGattWrite(packet: ByteArray) {
+    private suspend fun performGattWrite(packet: ByteArray): WriteResult {
         val gatt = activeGatt
         val char = writeCharacteristic
         if (gatt == null || char == null) {
             clearPendingSubModeWriteForPacket(packet)
-            return
+            return WriteResult.NOT_SENT
         }
         Log.v(TAG, "TX ${packet.toHex()}")
 
@@ -1924,8 +2021,11 @@ class GpsRemoteBleManager(private val context: Context) {
             }
 
             if (initiated) {
-                withTimeoutOrNull(1000) { ack.await() }
-                return
+                return when (withTimeoutOrNull(1000) { ack.await() }) {
+                    true -> WriteResult.CONFIRMED
+                    false -> WriteResult.NOT_SENT
+                    null -> WriteResult.UNCONFIRMED
+                }
             } else {
                 retries--
                 if (retries > 0) {
@@ -1936,6 +2036,7 @@ class GpsRemoteBleManager(private val context: Context) {
                 }
             }
         }
+        return WriteResult.NOT_SENT
     }
 
     private fun clearPendingSubModeWriteForPacket(packet: ByteArray) {
@@ -2100,7 +2201,8 @@ class GpsRemoteBleManager(private val context: Context) {
             queuePacket(Go2BleProtocol.REMOTE_CMD_SHUTTER)
         }
 
-        markRecordingStop()
+        // Its GPS ends here, unless the command does not get through and it goes on recording
+        holdStream()
 
         // As with start, the camera's capture status ends the recording state. If it never
         // arrives, the timeout clears it.
@@ -2109,6 +2211,8 @@ class GpsRemoteBleManager(private val context: Context) {
         captureChangeTimeoutJob = scope.launch {
             delay(CAPTURE_CHANGE_TIMEOUT_MS)
             _state.update { it.copy(isRecording = false, isCaptureStopping = false) }
+            // The camera is answering but has not said that it stopped, so it is asked
+            if (_state.value.heldStreamStartAtMs != null) queryCaptureStatus()
         }
     }
 
@@ -2164,15 +2268,13 @@ class GpsRemoteBleManager(private val context: Context) {
         altitudeMeters: Double,
         hasFix: Boolean = true
     ) {
-        if (writeCharacteristic == null) return
-        if (_state.value.gpsStreamStartAtMs == null) return
-        gpsQueue.add(
+        val current = _state.value
+        // One made as the stream is being held is kept with the others
+        if (current.gpsStreamStartAtMs == null && current.heldStreamStartAtMs == null) return
+        val added = gpsQueue.add(
             Go2BleProtocol.buildGpsRecord(timestampMs, latitude, longitude, speedMps, bearingDegrees, altitudeMeters, hasFix)
         )
-        if (gpsQueue.size > MAX_QUEUED_GPS_RECORDS) {
-            gpsQueue.poll()
-            Log.w(TAG, "GPS queue full, dropped the oldest sample")
-        }
+        if (!added) Log.w(TAG, "GPS queue full, dropped the oldest sample")
         writeChannel.trySend(gpsReady)
     }
 
@@ -2180,6 +2282,8 @@ class GpsRemoteBleManager(private val context: Context) {
     fun gpsBacklog(): Int = gpsQueue.size
 
     private suspend fun flushGps() {
+        // Nothing goes out while the stream is held
+        if (_state.value.gpsStreamStartAtMs == null) return
         val waiting = gpsQueue.size
         if (waiting == 0) return
 
@@ -2187,10 +2291,7 @@ class GpsRemoteBleManager(private val context: Context) {
             SystemClock.elapsedRealtime(),
             minOf(waiting, Go2BleProtocol.gpsRecordsPerPacket(attMtu))
         )
-        val batch = ArrayList<ByteArray>(max)
-        while (batch.size < max) {
-            batch.add(gpsQueue.poll() ?: break)
-        }
+        val batch = gpsQueue.take(max)
 
         if (batch.isNotEmpty()) {
             val seq = nextSeq()
@@ -2200,12 +2301,16 @@ class GpsRemoteBleManager(private val context: Context) {
                 Go2BleProtocol.buildUploadGpsPayload(batch)
             )
             Log.v(TAG, "UploadGps seq=$seq records=${batch.size}")
-            performGattWrite(Go2BleProtocol.encodeMessagePacket(inner))
+            when (performGattWrite(Go2BleProtocol.encodeMessagePacket(inner))) {
+                WriteResult.CONFIRMED -> gpsQueue.onConfirmed()
+                WriteResult.UNCONFIRMED -> gpsQueue.onUnconfirmed()
+                WriteResult.NOT_SENT -> gpsQueue.onNotSent()
+            }
             _state.update { it.copy(lastGpsSentTimeMs = System.currentTimeMillis()) }
         }
 
         // Come back for the samples still waiting once the pace allows the next one
-        if (gpsQueue.isNotEmpty() && gpsFlushRetry?.isActive != true) {
+        if (gpsQueue.size > 0 && gpsFlushRetry?.isActive != true) {
             val waitMs = gpsPacer.waitMs(SystemClock.elapsedRealtime())
             gpsFlushRetry = scope.launch {
                 delay(waitMs)
@@ -2229,12 +2334,16 @@ class GpsRemoteBleManager(private val context: Context) {
         wakeJob = null
         wakeOnNextConnect = false
         answeringSinceMs = null
+        lastAnsweringSinceMs = null
         linkIsReconnect = false
         stopScan()
         stopKeepAlive()
         pendingWriteAck?.complete(false)
         drainWriteQueue()
-        markRecordingStop()
+        gpsQueue.onLinkEnded()
+        // A stream already held stays held, as when the link opened again to look for the camera
+        // is let go because it does not answer
+        if (_state.value.gpsStreamStartAtMs != null) markRecordingStop()
         forgetPhotoInProgress()
         val oldGatt = activeGatt
         activeGatt = null

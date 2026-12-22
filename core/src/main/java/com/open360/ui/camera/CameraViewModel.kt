@@ -274,8 +274,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     private class ResumedStream(val handover: StreamHandover) {
         val schedule = GpsStreamSchedule(GPS_SAMPLE_INTERVAL_MS, MAX_WAIT_FOR_NEXT_FIX_MS).apply { setStart(handover.nextMomentUtcMs) }
         val fixes = GpsTimeline(keepMs = GPS_HISTORY_MS)
-        // Set once the stream is under way on this device's link
-        var active = false
+        // The start, on this device's link, of the recording it goes with, once under way there
+        var recordingStartMs: Long? = null
+        val active: Boolean get() = recordingStartMs != null
         // When this device's link first had the camera answering with the stream not yet seen
         var linkUpAtMs: Long? = null
         // Set once this device's own GPS has a current fix; the other device's are not taken after
@@ -830,6 +831,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
      */
     private fun takeLink(stream: StreamHandover?) {
         if (bleManager.state.value.holdsLink) return
+        // A recording's GPS has come from the other device since this one held its stream
+        bleManager.forgetHeldStream()
         Log.i(TAG, "Taking the camera link from the $peerName${if (stream != null) ", with the recording's GPS from ${stream.nextMomentUtcMs}" else ""}")
         val now = SystemClock.elapsedRealtime()
         if (stream != null) {
@@ -1285,13 +1288,20 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 val streamStart = ble.gpsStreamStartAtMs
                 // No more records are made while the stream is being handed to the other app
                 if (handingOverStream) return@runAtFixedRate
+                // Nor while it is not known whether the recording is still running, as after its
+                // link has dropped. Where the stream is up to stays as it is, for it to go on from
+                // there if the camera is found still recording
+                if (streamStart == null && ble.heldStreamStartAtMs != null) {
+                    streamSeenAtMs = scheduledMs
+                    return@runAtFixedRate
+                }
                 // A recording handed over with the link carries on from the next record, rather
                 // than being joined late and sent from its start again
                 val resumed = resumedStream
                 if (resumed != null) {
-                    if (streamStart != null) {
+                    if (streamStart != null && (!resumed.active || resumed.recordingStartMs == streamStart)) {
                         if (!resumed.active) {
-                            resumed.active = true
+                            resumed.recordingStartMs = streamStart
                             Log.i(TAG, "Carrying on the recording's GPS from ${resumed.handover.nextMomentUtcMs}, stamped ${resumed.handover.stampOffsetMs} ms after their moments")
                         }
                         sendResumedRecords(resumed, scheduledMs)

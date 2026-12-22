@@ -211,6 +211,17 @@ class CameraNotificationTest {
     }
 
     @Test
+    fun aCameraThatGoesSilentFirstIsRaisedOnlyWhenReconnectingGivesUp() {
+        val silent = BleCameraState(connectionStatus = BleConnectionStatus.CONNECTED)
+        val reconnecting = BleCameraState(connectionStatus = BleConnectionStatus.CONNECTING, isReconnecting = true)
+        val lost = alerts(on(isRecording = true), silent, reconnecting, silent, BleCameraState())
+        assertEquals(List(4) { emptyList<CameraAlert>() } + listOf(listOf(CameraAlert.LINK_LOST)), lost)
+
+        val back = alerts(on(isRecording = true), silent, reconnecting, silent, on(), on(isRecording = true))
+        assertEquals(List(6) { emptyList<CameraAlert>() }, back)
+    }
+
+    @Test
     fun aLinkTheAppLetsGoOfItselfRaisesNothing() {
         val tracker = CameraAlertTracker()
         tracker.update(on(isRecording = true))
