@@ -1,0 +1,9 @@
+Open360 v0.3.0-beta.1 Holiday Update (Beta):
+- GO 3S: set each mode's resolution, frame rate, filter, exposure and more
+- GO 3S: camera settings, firmware and serial number in Settings
+- GO 3S: zoom and grid in Live View, photo self-timer
+- Touch lock in full-screen Live View
+- Footage: filter, select, download queue, file details, delete from camera
+- Notification with camera status, shutter button and alerts
+- GPS carries on after a brief link drop while recording
+- Layout fixes
