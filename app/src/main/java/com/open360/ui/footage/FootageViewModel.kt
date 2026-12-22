@@ -40,6 +40,8 @@ data class FootageUiState(
     val usbTreeUri: Uri? = null,
     val isLoading: Boolean = false,
     val errorMessage: String? = null,
+    // What went wrong when the camera's list was last read, null when it worked; shown as errorMessage
+    val listProblem: String? = null,
     val downloadProgressMap: Map<String, Float> = emptyMap(),
     val activePlayerFile: CameraMediaFile? = null,
     val wifiStatus: CameraWifiStatus = CameraWifiStatus.IDLE,
@@ -158,6 +160,7 @@ class FootageViewModel(application: Application) : AndroidViewModel(application)
         val isStation = settings?.preferredTransport == CameraTransportMode.WIFI_STATION
         when (_uiState.value.currentTab) {
             FootageTab.CAMERA -> {
+                clearError()
                 if (isStation || wifiConnector.boundNetwork != null || wifiConnector.checkAndBindExistingCameraNetwork(allowStationMode = isStation)) {
                     loadCameraFiles()
                 } else {
@@ -175,7 +178,7 @@ class FootageViewModel(application: Application) : AndroidViewModel(application)
      */
     fun connectCameraWifi() {
         viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true, errorMessage = null) }
+            _uiState.update { it.copy(isLoading = true) }
             val settings = connectionPreferences?.settings?.value
             val transport = settings?.preferredTransport ?: CameraTransportMode.WIFI_SOFTAP
             if (transport == CameraTransportMode.WIFI_STATION) {
@@ -194,12 +197,7 @@ class FootageViewModel(application: Application) : AndroidViewModel(application)
                 model = link?.state?.value?.resolvedModel ?: settings?.selectedModelOverride
             )
             if (creds == null) {
-                _uiState.update {
-                    it.copy(
-                        isLoading = false,
-                        errorMessage = "Camera Wi-Fi SSID unknown. Connect over Bluetooth once, or enter SSID/password in Connection Methods."
-                    )
-                }
+                showListProblem("Camera Wi-Fi SSID unknown. Connect over Bluetooth once, or enter SSID/password in Connection Methods.")
                 return@launch
             }
 
@@ -210,12 +208,7 @@ class FootageViewModel(application: Application) : AndroidViewModel(application)
                     loadCameraFiles()
                 },
                 onFailed = { _ ->
-                    _uiState.update {
-                        it.copy(
-                            isLoading = false,
-                            errorMessage = "Camera Wi-Fi (${creds.ssid}) not reached. Make sure the camera is on."
-                        )
-                    }
+                    showListProblem("Camera Wi-Fi (${creds.ssid}) not reached. Make sure the camera is on.")
                 }
             )
         }
@@ -244,27 +237,36 @@ class FootageViewModel(application: Application) : AndroidViewModel(application)
 
     private suspend fun readCameraFiles() {
         val target = cameraTarget()
-        _uiState.update { it.copy(isLoading = true, errorMessage = null) }
+        _uiState.update { it.copy(isLoading = true) }
         val result = repository.fetchCameraFiles(target.host, target.network)
         if (result.isSuccess) {
             val files = result.getOrDefault(emptyList())
             _uiState.update { state ->
                 val urls = files.map { it.fileUrl }.toSet()
+                val hasFiles = state.cameraFiles.isNotEmpty() && files.isNotEmpty()
                 state.copy(
                     cameraFiles = files,
                     // A file the camera no longer lists cannot stay selected
                     selectedCameraFiles = state.selectedCameraFiles.filter { it in urls }.toSet(),
                     isLoading = false,
-                    errorMessage = null
+                    errorMessage = CameraFileActions.messageAfterReading(state.errorMessage, state.listProblem, null, hasFiles),
+                    listProblem = null
                 )
             }
         } else {
-            _uiState.update {
-                it.copy(
-                    isLoading = false,
-                    errorMessage = "Could not reach camera on ${target.host}. Connect Wi-Fi or adjust Connection Methods."
-                )
-            }
+            showListProblem("Could not reach camera on ${target.host}. Connect Wi-Fi or adjust Connection Methods.")
+        }
+    }
+
+    private fun showListProblem(problem: String) {
+        _uiState.update {
+            it.copy(
+                isLoading = false,
+                errorMessage = CameraFileActions.messageAfterReading(
+                    it.errorMessage, it.listProblem, problem, hasFiles = it.cameraFiles.isNotEmpty()
+                ),
+                listProblem = problem
+            )
         }
     }
 
@@ -336,11 +338,13 @@ class FootageViewModel(application: Application) : AndroidViewModel(application)
 
     /** Puts a camera file in the download queue. One file downloads at a time. */
     fun downloadCameraFile(file: CameraMediaFile) {
+        clearError()
         enqueueDownload(file)
     }
 
     /** Queues the selected files that are not on the phone yet, in list order, and leaves selection mode. */
     fun downloadSelected() {
+        clearError()
         val state = _uiState.value
         CameraFileActions.toDownload(state.cameraFiles, state.selectedCameraFiles).forEach { enqueueDownload(it) }
         stopSelecting()

@@ -36,6 +36,14 @@ object CameraFileActions {
     fun goesToTop(before: ListTop, now: ListTop, isAtTop: Boolean): Boolean =
         before.filter != now.filter || (isAtTop && before.firstFile != now.firstFile)
 
+    /**
+     * The message to show once the camera's list has been read, or could not be. [problem] is what went
+     * wrong, null when nothing did, and [earlier] what the reading before said. Any other message in
+     * [shown], as of a failed download or delete, is left for the owner to read while files are listed.
+     */
+    fun messageAfterReading(shown: String?, earlier: String?, problem: String?, hasFiles: Boolean): String? =
+        shown?.takeIf { hasFiles && it != earlier } ?: problem
+
     /** The selected files not yet on the phone, in list order. [selectedKeys] are file URLs. */
     fun toDownload(files: List<CameraMediaFile>, selectedKeys: Set<String>): List<CameraMediaFile> =
         files.filter { it.fileUrl in selectedKeys && !it.isImported }

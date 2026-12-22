@@ -45,6 +45,30 @@ class CameraFileActionsTest {
     }
 
     @Test
+    fun aReadingTakesDownOnlyWhatAReadingSaid() {
+        val refused = "The camera refused to delete (status 500)"
+        val unreached = "Could not reach camera"
+        assertEquals("a refused delete's message stays", refused, CameraFileActions.messageAfterReading(refused, null, null, true))
+        assertEquals(refused, CameraFileActions.messageAfterReading(refused, unreached, null, true))
+        assertNull("one that works takes down the last one's", CameraFileActions.messageAfterReading(unreached, unreached, null, true))
+        assertNull(CameraFileActions.messageAfterReading(null, unreached, null, true))
+    }
+
+    @Test
+    fun aReadingThatFailsSaysSoUnlessAnotherMessageIsUp() {
+        val refused = "The camera refused to delete (status 500)"
+        assertEquals("not reached", CameraFileActions.messageAfterReading(null, null, "not reached", true))
+        assertEquals("not reached again", CameraFileActions.messageAfterReading("not reached", "not reached", "not reached again", true))
+        assertEquals(refused, CameraFileActions.messageAfterReading(refused, null, "not reached", true))
+    }
+
+    @Test
+    fun withNoFilesListedOnlyTheReadingIsSpokenOf() {
+        assertNull(CameraFileActions.messageAfterReading("Import failed", null, null, false))
+        assertEquals("not reached", CameraFileActions.messageAfterReading("Import failed", null, "not reached", false))
+    }
+
+    @Test
     fun toDownloadKeepsListOrderAndSkipsImported() {
         val files = listOf(clip(1), clip(2, imported = true), clip(3), clip(4))
         val picked = CameraFileActions.toDownload(files, setOf("http://cam/4", "http://cam/2", "http://cam/1"))
