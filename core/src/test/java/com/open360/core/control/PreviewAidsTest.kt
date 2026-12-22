@@ -1,5 +1,6 @@
 package com.open360.core.control
 
+import com.open360.core.ble.CameraMode
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -40,6 +41,22 @@ class PreviewAidsTest {
         assertEquals(listOf("1x", "1.5x", "2x"), CameraZoom.choices.map(CameraZoom::label))
         assertEquals("1.3x", CameraZoom.label(130))
         assertEquals("3x", CameraZoom.label(300))
+    }
+
+    @Test
+    fun theZoomIsUsedOnlyInTheModesTheCameraCropsIn() {
+        val used = setOf(
+            CameraMode.VIDEO, CameraMode.LOOP_RECORDING, CameraMode.PHOTO,
+            CameraMode.INTERVAL_PHOTO, CameraMode.STARLAPSE
+        )
+        val ignored = setOf(
+            CameraMode.FREEFRAME_PRO, CameraMode.TIMESHIFT, CameraMode.TIMELAPSE,
+            CameraMode.SLOW_MOTION, CameraMode.HDR_PHOTO
+        )
+        // A new mode has to be put on one side on purpose
+        assertEquals(CameraMode.entries.toSet(), used + ignored)
+        used.forEach { assertTrue(it.label, CameraZoom.isUsedIn(it)) }
+        ignored.forEach { assertFalse(it.label, CameraZoom.isUsedIn(it)) }
     }
 
     @Test

@@ -198,16 +198,18 @@ internal fun PreviewZoomChoices(
 }
 
 /**
- * The Live View toolbar's aids row: zoom on the left (absent until the camera reports one), grid
- * on the right, and the camera's note on a zoom change as one line under it. The row is as tall
- * as its tallest part whether or not the zoom shows.
+ * The Live View toolbar's aids row: zoom on the left (absent until the camera reports one, and in
+ * a mode that does not use it), grid on the right, or in the middle without the zoom when
+ * [centerGridAlone], and the camera's note on a zoom change as one line under it. The row is as
+ * tall as its tallest part whether or not the zoom shows.
  */
 @Composable
 internal fun PreviewAidsRow(
     aids: PreviewAidsUi,
     onToggleGrid: () -> Unit,
     onZoom: (Int) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    centerGridAlone: Boolean = false
 ) {
     Column(modifier = modifier.fillMaxWidth()) {
         Row(
@@ -215,7 +217,11 @@ internal fun PreviewAidsRow(
                 .fillMaxWidth()
                 .heightIn(min = 48.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+            horizontalArrangement = if (centerGridAlone && aids.zoom == null) {
+                Arrangement.Center
+            } else {
+                Arrangement.SpaceBetween
+            }
         ) {
             Box(modifier = Modifier.weight(1f, fill = false)) {
                 PreviewZoomChoices(

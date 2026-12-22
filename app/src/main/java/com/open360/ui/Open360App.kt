@@ -45,6 +45,7 @@ import com.open360.core.connection.ConnectionSettings
 import com.open360.core.connection.DirectCameraControlBridge
 import com.open360.core.control.CameraSettingsClient
 import com.open360.core.control.CameraSettingsPageController
+import com.open360.core.control.CameraZoom
 import com.open360.core.control.CameraZoomController
 import com.open360.core.control.ShootingMenus
 import com.open360.core.control.ShootingSummary
@@ -281,9 +282,10 @@ fun Open360App(
         CameraZoomController(cameraSettingsClient, shootingScope)
     }
     // One zoom is kept for the video modes and another for the photo modes, so read it again
-    // whenever the mode changes
+    // whenever the mode changes. Closed in a mode that does not use it, so none is offered
+    val zoomUsed = effectiveCameraMode?.let(CameraZoom::isUsedIn) == true
     LaunchedEffect(previewAidsAvailable, liveViewShown, effectiveCameraMode) {
-        if (previewAidsAvailable && liveViewShown) zoomController.load() else zoomController.close()
+        if (previewAidsAvailable && liveViewShown && zoomUsed) zoomController.load() else zoomController.close()
     }
     val zoomState by zoomController.state.collectAsState()
     LaunchedEffect(zoomState.notice) {
@@ -341,7 +343,7 @@ fun Open360App(
     }
     val previewAids = PreviewAidsUi(
         gridOn = gridOn,
-        zoom = zoomState.zoom,
+        zoom = zoomState.zoom.takeIf { zoomUsed },
         zoomBusy = zoomState.busy,
         zoomEnabled = !shutterBusy,
         zoomNotice = zoomState.notice,

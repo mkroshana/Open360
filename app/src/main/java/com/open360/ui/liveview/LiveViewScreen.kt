@@ -159,7 +159,8 @@ fun LiveViewScreen(
                     PreviewAidsRow(
                         aids = aids,
                         onToggleGrid = onToggleGrid,
-                        onZoom = onZoom
+                        onZoom = onZoom,
+                        centerGridAlone = true
                     )
                     LiveViewStreamActions(
                         onOpenFullscreen = { liveViewViewModel.openFullscreen() },

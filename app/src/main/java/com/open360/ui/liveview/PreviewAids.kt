@@ -7,7 +7,10 @@ import com.open360.core.control.SelfTimer
 /** What the preview shows besides the picture; each aid is quiet and optional. */
 data class PreviewAidsUi(
     val gridOn: Boolean = false,
-    /** The camera's zoom in hundredths (100 is 1x); null until it reports one, and then no control is shown. */
+    /**
+     * The camera's zoom in hundredths (100 is 1x). Null until it reports one, and in a mode that
+     * does not use it; then no control is shown.
+     */
     val zoom: Int? = null,
     val zoomBusy: Boolean = false,
     val zoomEnabled: Boolean = true,

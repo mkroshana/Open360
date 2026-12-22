@@ -1,5 +1,6 @@
 package com.open360.core.control
 
+import com.open360.core.ble.CameraMode
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -10,12 +11,23 @@ import kotlinx.coroutines.launch
 
 /**
  * The camera's zoom, in hundredths: 100 is 1x. A GO 3S keeps any value from 100 up and holds one
- * for its video modes and one for its photo modes. Photos taken at 150 and 200 were framed
- * tighter, about one and a half and two times; at 300 the photo was far tighter than three times
- * and blurred, so nothing past 2x is offered.
+ * for its video modes and one for its photo modes. In the modes that use it, 150 framed 1.26 to
+ * 1.35 times tighter and 200 1.66 to 1.94 times, by field of view; at 300 the photo was far
+ * tighter than three times and blurred, so nothing past 2x is offered.
  */
 object CameraZoom {
     val choices: List<Int> = listOf(100, 150, 200)
+
+    /**
+     * Whether what the camera records in [mode] is cropped by its zoom. In the other modes it
+     * takes the zoom and reports it back, but frames the picture the same, so none is offered.
+     */
+    fun isUsedIn(mode: CameraMode): Boolean = when (mode) {
+        CameraMode.VIDEO, CameraMode.LOOP_RECORDING, CameraMode.PHOTO,
+        CameraMode.INTERVAL_PHOTO, CameraMode.STARLAPSE -> true
+        CameraMode.FREEFRAME_PRO, CameraMode.TIMESHIFT, CameraMode.TIMELAPSE,
+        CameraMode.SLOW_MOTION, CameraMode.HDR_PHOTO -> false
+    }
 
     /** "1x", "1.5x", "2x". */
     fun label(zoom: Int): String {
