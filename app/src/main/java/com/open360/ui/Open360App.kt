@@ -69,6 +69,7 @@ import com.open360.ui.camera.UnifiedRecordingBar
 import com.open360.ui.camera.WakeUpIdDialog
 import com.open360.ui.camera.WakeUpSetupDialog
 import com.open360.ui.camera.topBarSubtitle
+import com.open360.ui.footage.CameraPresence
 import com.open360.ui.footage.FootageScreen
 import com.open360.ui.footage.FootageViewModel
 import com.open360.ui.liveview.LiveViewFullscreenDialog
@@ -317,6 +318,14 @@ fun Open360App(
     val latestShutterClick by rememberUpdatedState(handleShutterClick)
     val shutterBusy = effectiveRecording || effectiveIsStarting || effectiveIsStopping || effectiveIsTakingPhoto
     val shutterUsable = effectiveConnected && !(isAsleep && !directState.isConnected) && uiState.linkMove == null
+    // The Footage tab lists what the camera records, also what it records while another tab is open
+    val cameraPresence = CameraPresence(
+        isOn = isReady,
+        isCapturing = shutterBusy,
+        spaceLeft = ble.details.captureSecondsLeft ?: directState.captureSecondsLeft,
+        isFilePortTaken = directState.isConnected && directState.hostIp != null
+    )
+    LaunchedEffect(cameraPresence) { footageViewModel.onCameraChanged(cameraPresence) }
     val inPhotoMode = effectiveCameraMode?.isPhoto == true
     // The countdown ends when the camera cannot take the photo any more, when its mode changes
     // and when something else starts a capture

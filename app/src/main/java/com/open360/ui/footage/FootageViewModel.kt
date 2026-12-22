@@ -4,14 +4,17 @@ import android.app.Application
 import android.graphics.Bitmap
 import android.net.Network
 import android.net.Uri
+import android.os.SystemClock
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.open360.core.model.CameraMediaFile
 import com.open360.core.repository.FootageRepository
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
@@ -63,6 +66,9 @@ data class FootageUiState(
 
 private data class CameraTarget(val host: String, val network: Network?)
 
+// Whether the camera is recording, and from when, on the elapsed clock, its last file is on its list
+private data class CaptureState(val isCapturing: Boolean = false, val listedFromMs: Long = 0L)
+
 class FootageViewModel(application: Application) : AndroidViewModel(application) {
 
     private val repository = FootageRepository(application)
@@ -72,11 +78,20 @@ class FootageViewModel(application: Application) : AndroidViewModel(application)
     var cameraLink: GpsRemoteBleManager? = null
     var connectionPreferences: ConnectionPreferences? = null
 
+    /** Waits for Live View to close its link, set by the activity: the camera's file port takes one at a time. */
+    var awaitFilePort: suspend () -> Unit by repository::awaitFilePort
+
     private val _uiState = MutableStateFlow(FootageUiState())
     val uiState: StateFlow<FootageUiState> = _uiState.asStateFlow()
 
     private var downloadJobs = mutableMapOf<String, Job>()
     private val cameraListing = RepeatedRead(viewModelScope) { readCameraFiles() }
+
+    private var camera = CameraPresence()
+    private val capture = MutableStateFlow(CaptureState())
+
+    // Cleared when the app joins the Wi-Fi by itself, so that one refused or not found is not asked for again
+    private var mayJoinByItself = true
 
     // Camera downloads waiting for their turn, run one at a time by queueRunner
     private val downloadQueue = ArrayDeque<CameraMediaFile>()
@@ -89,6 +104,7 @@ class FootageViewModel(application: Application) : AndroidViewModel(application)
         // Sync Wi-Fi connector state into FootageUiState
         viewModelScope.launch {
             wifiConnector.status.collect { status ->
+                if (status == CameraWifiStatus.CONNECTED) mayJoinByItself = true
                 _uiState.update { state ->
                     val stillLoading = if (status == CameraWifiStatus.FAILED ||
                         status == CameraWifiStatus.DISCONNECTED ||
@@ -124,6 +140,53 @@ class FootageViewModel(application: Application) : AndroidViewModel(application)
             }
             FootageTab.DOWNLOADED -> loadDownloadedFiles()
             FootageTab.USB -> state.usbTreeUri?.let { loadUsbFiles(it) }
+        }
+    }
+
+    /** Told of every change in the camera, whichever screen is open. */
+    fun onCameraChanged(now: CameraPresence) {
+        val before = camera
+        camera = now
+        if (now.isOn && !before.isOn) mayJoinByItself = true
+        val listedFromMs = if (CameraListUpdates.hasCaptured(before, now)) {
+            SystemClock.elapsedRealtime() + CameraListUpdates.SAVING_MS
+        } else {
+            capture.value.listedFromMs
+        }
+        capture.value = CaptureState(now.isCapturing, listedFromMs)
+    }
+
+    /**
+     * Keeps the camera's list up to date, for as long as it is on screen: reads it when it comes up and
+     * after each recording or photo, once that is on it, and leaves the camera alone while it records.
+     */
+    suspend fun keepCameraListUpToDate() {
+        capture.collectLatest {
+            if (!it.isCapturing) {
+                delay(it.listedFromMs - SystemClock.elapsedRealtime())
+                updateCameraList()
+            }
+        }
+    }
+
+    private fun updateCameraList() {
+        val state = _uiState.value
+        val isStation = connectionPreferences?.settings?.value?.preferredTransport == CameraTransportMode.WIFI_STATION
+        val update = CameraListUpdates.next(
+            camera = camera,
+            hasFiles = state.cameraFiles.isNotEmpty(),
+            isReading = state.isLoading,
+            isJoining = wifiConnector.status.value == CameraWifiStatus.CONNECTING,
+            mayJoin = mayJoinByItself,
+            isJoined = { wifiConnector.checkAndBindExistingCameraNetwork(allowStationMode = isStation) }
+        )
+        when (update) {
+            ListUpdate.READ -> loadCameraFiles()
+            ListUpdate.JOIN_WIFI -> {
+                mayJoinByItself = false
+                connectCameraWifi()
+            }
+            ListUpdate.NONE -> Unit
         }
     }
 

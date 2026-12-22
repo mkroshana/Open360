@@ -635,6 +635,11 @@ class LiveViewViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    /** Returns once a stopped Live View has told the camera so and closed its link. */
+    suspend fun awaitClosed() {
+        teardownJob?.join()
+    }
+
     private suspend fun queryCameraPosture(client: CameraTransportClient) {
         if (socketClient !== client) return
         val reply = withTimeoutOrNull(2000L) {

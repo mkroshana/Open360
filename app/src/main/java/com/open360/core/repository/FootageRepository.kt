@@ -73,6 +73,10 @@ class FootageRepository(
     private val thumbnailFetches = Semaphore(THUMBNAIL_FETCHES)
     private val cameraLink = Mutex()
 
+    /** Waits until the rest of the app has closed its own link to port 6666. */
+    @Volatile
+    var awaitFilePort: suspend () -> Unit = {}
+
     private val httpClient = OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)
@@ -145,6 +149,7 @@ class FootageRepository(
         network: Network?,
         block: suspend (CameraFileClient) -> T
     ): T = cameraLink.withLock {
+        awaitFilePort()
         coroutineScope {
             val client = CameraSocketClient(host = hostIp, network = network)
             try {

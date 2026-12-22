@@ -12,18 +12,21 @@ import com.open360.core.protocol.CameraTransportClient
 import com.open360.core.protocol.LiveStreamProtocol
 import com.open360.core.protocol.NalStreamParser.VideoCodec
 import com.open360.core.protocol.PacketFramer
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Before
 import org.junit.Test
@@ -79,6 +82,8 @@ class LiveViewViewModelTest {
         private val _isConnected = MutableSharedFlow<Boolean>(replay = 1)
         override val isConnected: SharedFlow<Boolean> = _isConnected.asSharedFlow()
         private var seq = 1
+        /** Holds the camera's reply to the stop command until it is completed. */
+        var stopReply: CompletableDeferred<Unit>? = null
 
         override suspend fun connect(scope: CoroutineScope) {
             _isConnected.emit(true)
@@ -88,7 +93,10 @@ class LiveViewViewModelTest {
             messageCode: Int,
             protobufBytes: ByteArray,
             timeoutMs: Long
-        ): PacketFramer.Message = PacketFramer.Message(200, seq++, ByteArray(0))
+        ): PacketFramer.Message {
+            if (messageCode == LiveStreamProtocol.CMD_STOP_LIVE_STREAM) stopReply?.await()
+            return PacketFramer.Message(200, seq++, ByteArray(0))
+        }
 
         override suspend fun sendCommand(messageCode: Int, sequenceNumber: Int, protobufBytes: ByteArray) = Unit
 
@@ -229,5 +237,23 @@ class LiveViewViewModelTest {
         assertEquals(384, viewModel.uiState.value.videoHeight)
 
         viewModel.stopLiveView()
+    }
+
+    @Test
+    fun awaitClosedWaitsUntilTheCameraWasToldToStop() = runTest(testDispatcher) {
+        val transport = FakeTransportClient()
+        val viewModel = LiveViewViewModel(FakeApplication()).apply {
+            socketClientOverrideForTesting = transport
+        }
+        viewModel.awaitClosed() // nothing to wait for before Live View was opened
+
+        viewModel.startLiveView()
+        val reply = CompletableDeferred<Unit>().also { transport.stopReply = it }
+        viewModel.stopLiveView()
+        val waiting = launch { viewModel.awaitClosed() }
+        assertFalse("the stop is not answered yet", waiting.isCompleted)
+
+        reply.complete(Unit)
+        waiting.join()
     }
 }

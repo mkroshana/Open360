@@ -101,6 +101,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import com.open360.core.model.CameraMediaFile
 import com.open360.core.network.CameraWifiStatus
 import com.open360.ui.theme.BlurBehindDialog
@@ -174,6 +177,13 @@ fun FootageScreen(
 
     LaunchedEffect(Unit) {
         viewModel.onScreenEntered()
+    }
+
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    if (uiState.currentTab == FootageTab.CAMERA) {
+        LaunchedEffect(viewModel, lifecycle) {
+            lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { viewModel.keepCameraListUpToDate() }
+        }
     }
 
     Column(modifier = modifier.fillMaxSize()) {
