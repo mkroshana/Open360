@@ -8,7 +8,6 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -33,12 +32,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -46,16 +41,12 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.layout.onPlaced
-import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.open360.core.ble.CameraMode
 import com.open360.core.model.CaptureMode
@@ -68,7 +59,6 @@ import com.open360.ui.theme.rememberPressScale
 import com.open360.ui.theme.rememberRecordingPulseAlpha
 import com.open360.ui.theme.rememberReducedMotion
 import com.open360.ui.theme.statusColors
-import kotlin.math.roundToInt
 
 /**
  * Sticky unified capture bar docked directly above the bottom navigation bar across every main tab.
@@ -234,35 +224,13 @@ fun UnifiedRecordingBar(
                                 shrinkVertically(tween(150, easing = EaseOutCubic))
                         }
                     ) {
-                        // Video and Photo each have a row of their own, so neither opens where the other was left
                         val showsPhotoModes = currentMode == CaptureMode.PHOTO
-                        val modesScrollState = remember(showsPhotoModes) { ScrollState(initial = 0) }
-                        // Each chip's start and width along the row's content, which scrolling leaves alone
-                        val chipSpans = remember(showsPhotoModes) { mutableMapOf<CameraMode, Pair<Int, Int>>() }
-                        val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
-                        val rowWidth = modesScrollState.viewportSize
-                        var placedWidth by remember(showsPhotoModes) { mutableIntStateOf(0) }
-                        // Keeps the camera's mode in the middle of the row, clear of the faded ends. It runs
-                        // only when the mode or the row's width changes, so the user's own scrolling stays.
-                        LaunchedEffect(showsPhotoModes, shownMode, rowWidth) {
-                            val glide = rowWidth == placedWidth && !reducedMotion
-                            placedWidth = rowWidth
-                            if (shownMode == null || rowWidth == 0) return@LaunchedEffect
-                            // The chosen chip's text gets bolder, so its place is only right by the next frame
-                            withFrameNanos {}
-                            val (start, width) = chipSpans[shownMode] ?: return@LaunchedEffect
-                            val target = modeRowScrollTarget(start, width, rowWidth, modesScrollState.maxValue)
-                            if (glide) {
-                                modesScrollState.animateScrollTo(target, tween(250, easing = EaseOutCubic))
-                            } else {
-                                modesScrollState.scrollTo(target)
-                            }
-                        }
+                        val modeRow = rememberModeRowScroll(photoModes = showsPhotoModes, shownMode = shownMode)
                         Box(modifier = Modifier.fillMaxWidth()) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .horizontalScroll(modesScrollState, enabled = !isRecording),
+                                    .horizontalScroll(modeRow.state, enabled = !isRecording),
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 CameraMode.group(photo = showsPhotoModes).forEach { mode ->
@@ -274,12 +242,7 @@ fun UnifiedRecordingBar(
                                     Box(
                                         modifier = Modifier
                                             .heightIn(min = 48.dp)
-                                            .onPlaced { chip ->
-                                                val left = chip.positionInParent().x.roundToInt()
-                                                val content = chip.parentLayoutCoordinates?.size?.width ?: 0
-                                                val start = if (isRtl) content - left - chip.size.width else left
-                                                chipSpans[mode] = start to chip.size.width
-                                            }
+                                            .then(modeRow.chip(mode))
                                             .selectable(
                                                 selected = isSelected,
                                                 enabled = chipEnabled,
@@ -340,7 +303,7 @@ fun UnifiedRecordingBar(
                                     }
                                 }
                             }
-                            if (modesScrollState.canScrollBackward) {
+                            if (modeRow.state.canScrollBackward) {
                                 Box(
                                     modifier = Modifier
                                         .align(Alignment.CenterStart)
@@ -353,7 +316,7 @@ fun UnifiedRecordingBar(
                                         )
                                 )
                             }
-                            if (modesScrollState.canScrollForward) {
+                            if (modeRow.state.canScrollForward) {
                                 Box(
                                     modifier = Modifier
                                         .align(Alignment.CenterEnd)
@@ -386,13 +349,4 @@ fun UnifiedRecordingBar(
             }
         }
     }
-}
-
-/**
- * The scroll that puts a chip in the middle of the mode row, or as near as the row's ends allow.
- * Zero while either size is not yet known.
- */
-internal fun modeRowScrollTarget(chipStart: Int, chipWidth: Int, viewportWidth: Int, maxScroll: Int): Int {
-    if (chipWidth <= 0 || viewportWidth <= 0) return 0
-    return (chipStart + chipWidth / 2 - viewportWidth / 2).coerceIn(0, maxScroll.coerceAtLeast(0))
 }

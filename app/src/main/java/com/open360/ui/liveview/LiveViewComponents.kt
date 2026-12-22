@@ -44,9 +44,6 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.relocation.BringIntoViewRequester
-import androidx.compose.foundation.relocation.bringIntoViewRequester
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
@@ -108,6 +105,7 @@ import com.open360.core.protocol.LiveStreamProtocol.PreviewResolution
 import com.open360.core.ui.Insta360Icons
 import com.open360.ui.camera.CameraStatusText
 import com.open360.ui.camera.TactileShutterButton
+import com.open360.ui.camera.rememberModeRowScroll
 import com.open360.ui.theme.EaseOutCubic
 import com.open360.ui.theme.PillSegmentOption
 import com.open360.ui.theme.PillSegmentedControl
@@ -889,7 +887,6 @@ private fun TouchLockPill(onUnlock: () -> Unit, modifier: Modifier = Modifier) {
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun FullscreenSubModeStrip(
     currentMode: CaptureMode,
@@ -898,25 +895,23 @@ private fun FullscreenSubModeStrip(
     onCameraModeSelected: (CameraMode) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val scrollState = rememberScrollState()
+    val modeRow = rememberModeRowScroll(photoModes = currentMode == CaptureMode.PHOTO, shownMode = shownMode)
     Row(
         modifier = modifier
             .selectableGroup()
-            .horizontalScroll(scrollState, enabled = enabled),
+            .horizontalScroll(modeRow.state, enabled = enabled),
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         CameraMode.modesFor(currentMode).forEach { mode ->
             val isSelected = mode == shownMode
-            val inView = remember { BringIntoViewRequester() }
-            LaunchedEffect(isSelected) { if (isSelected) inView.bringIntoView() }
             val chipInteraction = remember { MutableInteractionSource() }
             val chipScale by rememberPressScale(chipInteraction, targetScale = 0.97f)
 
             Box(
                 modifier = Modifier
                     .heightIn(min = 44.dp)
-                    .bringIntoViewRequester(inView)
+                    .then(modeRow.chip(mode))
                     .selectable(
                         selected = isSelected,
                         enabled = enabled,
