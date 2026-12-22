@@ -323,6 +323,9 @@ fun LiveViewFullscreenDialog(
     val modeLocked = isRecording || isStarting || isStopping || isTakingPhoto || aids.countdownSeconds != null
     val modeEnabled = canSelectMode && shutterEnabled && !modeLocked
     val shownMode = cameraMode?.takeIf { it.isPhoto == (currentMode == CaptureMode.PHOTO) }
+    val shutterLabel = CameraStatusText.recordingBarActionLabel(
+        currentMode, shownMode, isRecording, isStarting, isStopping, isTakingPhoto
+    )
     val showSubModeStrip = cameraMode != null && !isRecording
 
     val isQuarterTurn = state.rotationDegrees == 90 || state.rotationDegrees == 270
@@ -719,6 +722,7 @@ fun LiveViewFullscreenDialog(
                                     isStarting = isStarting || isTakingPhoto,
                                     isStopping = isStopping,
                                     enabled = shutterEnabled,
+                                    contentDescription = shutterLabel,
                                     size = 56.dp,
                                     countdownSeconds = aids.countdownSeconds,
                                     onClick = onShutterClick
@@ -783,6 +787,7 @@ fun LiveViewFullscreenDialog(
                                     isStarting = isStarting || isTakingPhoto,
                                     isStopping = isStopping,
                                     enabled = shutterEnabled,
+                                    contentDescription = shutterLabel,
                                     countdownSeconds = aids.countdownSeconds,
                                     onClick = onShutterClick
                                 )

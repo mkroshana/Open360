@@ -1253,7 +1253,8 @@ fun ModeSegmentedControl(
  * Tactile physical shutter button: scales subtly on press via [rememberPressScale] and morphs
  * on the GPU draw layer between round recording trigger, square stop button, and photo capture
  * button. While the camera is asked to start, stop or take a photo, it shows Material's loading
- * indicator and takes no tap.
+ * indicator and takes no tap. As it holds no text, [contentDescription] tells a screen reader what
+ * a tap does, or what the camera is doing.
  */
 // LoadingIndicator
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
@@ -1264,6 +1265,7 @@ fun TactileShutterButton(
     isStarting: Boolean,
     isStopping: Boolean,
     enabled: Boolean,
+    contentDescription: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     size: Dp = 86.dp,
@@ -1326,12 +1328,15 @@ fun TactileShutterButton(
                 indication = null,
                 enabled = enabled && !isBusy,
                 onClickLabel = if (countdownSeconds != null) "Cancel" else null,
+                role = Role.Button,
                 onClick = onClick
             )
             .semantics {
-                if (countdownSeconds != null) {
-                    contentDescription = "Photo in $countdownSeconds " +
+                this.contentDescription = if (countdownSeconds != null) {
+                    "Photo in $countdownSeconds " +
                         (if (countdownSeconds == 1) "second" else "seconds") + ". Tap to cancel."
+                } else {
+                    contentDescription
                 }
             },
         contentAlignment = Alignment.Center

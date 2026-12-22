@@ -339,6 +339,9 @@ fun UnifiedRecordingBar(
                     isStarting = isStarting || isTakingPhoto,
                     isStopping = isStopping,
                     enabled = shutterEnabled,
+                    contentDescription = CameraStatusText.recordingBarActionLabel(
+                        currentMode, shownMode, isRecording, isStarting, isStopping, isTakingPhoto
+                    ),
                     size = 68.dp,
                     countdownSeconds = countdownSeconds,
                     onClick = {
