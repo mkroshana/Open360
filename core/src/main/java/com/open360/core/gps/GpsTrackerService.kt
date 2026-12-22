@@ -289,7 +289,7 @@ class GpsTrackerService : Service() {
             this,
             0,
             // The app's own launcher screen, so the phone and watch apps each open themselves
-            packageManager.getLaunchIntentForPackage(packageName) ?: Intent(),
+            packageManager.getLaunchIntentForPackage(packageName) ?: Intent().setPackage(packageName),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
 

@@ -33,7 +33,7 @@ object CameraAlertNotifications {
         val openApp = PendingIntent.getActivity(
             context,
             0,
-            context.packageManager.getLaunchIntentForPackage(context.packageName) ?: Intent(),
+            context.packageManager.getLaunchIntentForPackage(context.packageName) ?: Intent().setPackage(context.packageName),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
