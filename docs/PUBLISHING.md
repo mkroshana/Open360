@@ -162,6 +162,8 @@ The workflow builds:
 
 and attaches them to the GitHub Release via `softprops/action-gh-release@v2`.
 
+The release's text is the phone app's changelog for that version, `fastlane/metadata/android/en-US/changelogs/<versionCode>.txt`, followed by GitHub's link to the full list of commits. If the file is missing, the workflow stops before building.
+
 ---
 
 ## 4. F-Droid Submission Guide (`foss` Flavor)
