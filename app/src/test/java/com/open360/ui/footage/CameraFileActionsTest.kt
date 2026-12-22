@@ -34,6 +34,18 @@ class CameraFileActionsTest {
     }
 
     @Test
+    fun aFileDownloadedSinceItWasPickedCountsAsDownloaded() {
+        val picked = listOf(clip(1), clip(2))
+        val listed = listOf(clip(3), clip(2), clip(1, imported = true))
+        assertEquals(listOf(clip(1, imported = true), clip(2)), CameraFileActions.asListed(picked, listed))
+        assertEquals("one the camera no longer lists stays as it was", listOf(clip(4)), CameraFileActions.asListed(listOf(clip(4)), listed))
+        assertEquals(
+            "Remove VID_1.mp4 from the camera's card? This cannot be undone.",
+            CameraFileActions.deleteQuestion(CameraFileActions.asListed(listOf(clip(1)), listed))
+        )
+    }
+
+    @Test
     fun deleteQuestionForOneFile() {
         assertEquals(
             "Remove VID_1.mp4 from the camera's card? This cannot be undone.",

@@ -29,6 +29,12 @@ object CameraFileActions {
     fun toDownload(files: List<CameraMediaFile>, selectedKeys: Set<String>): List<CameraMediaFile> =
         files.filter { it.fileUrl in selectedKeys && !it.isImported }
 
+    /** The [picked] files as the camera's list has them now: they may have been downloaded since. */
+    fun asListed(picked: List<CameraMediaFile>, listed: List<CameraMediaFile>): List<CameraMediaFile> {
+        val byUrl = listed.associateBy { it.fileUrl }
+        return picked.map { byUrl[it.fileUrl] ?: it }
+    }
+
     /** The confirmation shown before files are removed from the camera's card. */
     fun deleteQuestion(files: List<CameraMediaFile>): String {
         val what = if (files.size == 1) files.first().name else "${files.size} files"

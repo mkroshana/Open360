@@ -335,7 +335,8 @@ fun FootageScreen(
         )
     }
 
-    pendingCameraDelete?.let { filesToDelete ->
+    pendingCameraDelete?.let { picked ->
+        val filesToDelete = CameraFileActions.asListed(picked, uiState.cameraFiles)
         AlertDialog(
             onDismissRequest = { pendingCameraDelete = null },
             title = { Text("Delete From Camera?") },

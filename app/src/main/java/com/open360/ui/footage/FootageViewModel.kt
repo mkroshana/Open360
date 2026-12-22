@@ -74,7 +74,7 @@ class FootageViewModel(application: Application) : AndroidViewModel(application)
     val uiState: StateFlow<FootageUiState> = _uiState.asStateFlow()
 
     private var downloadJobs = mutableMapOf<String, Job>()
-    private var loadCameraJob: Job? = null
+    private val cameraListing = RepeatedRead(viewModelScope) { readCameraFiles() }
 
     // Camera downloads waiting for their turn, run one at a time by queueRunner
     private val downloadQueue = ArrayDeque<CameraMediaFile>()
@@ -236,31 +236,34 @@ class FootageViewModel(application: Application) : AndroidViewModel(application)
         return CameraTarget(endpoint.host, wifiConnector.boundNetwork)
     }
 
+    /** Reads the camera's file list. A file downloaded while it is being read is found by reading it once more. */
     fun loadCameraFiles() {
-        if (loadCameraJob?.isActive == true) return
+        // Android reports the camera's Wi-Fi as joined on a thread of its own
+        viewModelScope.launch { cameraListing.request() }
+    }
+
+    private suspend fun readCameraFiles() {
         val target = cameraTarget()
-        loadCameraJob = viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true, errorMessage = null) }
-            val result = repository.fetchCameraFiles(target.host, target.network)
-            if (result.isSuccess) {
-                val files = result.getOrDefault(emptyList())
-                _uiState.update { state ->
-                    val urls = files.map { it.fileUrl }.toSet()
-                    state.copy(
-                        cameraFiles = files,
-                        // A file the camera no longer lists cannot stay selected
-                        selectedCameraFiles = state.selectedCameraFiles.filter { it in urls }.toSet(),
-                        isLoading = false,
-                        errorMessage = null
-                    )
-                }
-            } else {
-                _uiState.update {
-                    it.copy(
-                        isLoading = false,
-                        errorMessage = "Could not reach camera on ${target.host}. Connect Wi-Fi or adjust Connection Methods."
-                    )
-                }
+        _uiState.update { it.copy(isLoading = true, errorMessage = null) }
+        val result = repository.fetchCameraFiles(target.host, target.network)
+        if (result.isSuccess) {
+            val files = result.getOrDefault(emptyList())
+            _uiState.update { state ->
+                val urls = files.map { it.fileUrl }.toSet()
+                state.copy(
+                    cameraFiles = files,
+                    // A file the camera no longer lists cannot stay selected
+                    selectedCameraFiles = state.selectedCameraFiles.filter { it in urls }.toSet(),
+                    isLoading = false,
+                    errorMessage = null
+                )
+            }
+        } else {
+            _uiState.update {
+                it.copy(
+                    isLoading = false,
+                    errorMessage = "Could not reach camera on ${target.host}. Connect Wi-Fi or adjust Connection Methods."
+                )
             }
         }
     }
@@ -474,8 +477,7 @@ class FootageViewModel(application: Application) : AndroidViewModel(application)
                 _uiState.update { it.copy(isDeleting = false) }
             }
             // Earlier batches may be gone even after a refusal, so the list is read again whatever happened
-            loadCameraJob?.cancel()
-            loadCameraFiles()
+            cameraListing.restart()
         }
     }
 
