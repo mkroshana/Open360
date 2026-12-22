@@ -145,7 +145,7 @@ internal fun PreviewZoomChoices(
                     shape = CircleShape,
                     color = when {
                         isSelected -> MaterialTheme.colorScheme.primary
-                        onDark -> Color.White.copy(alpha = 0.14f)
+                        onDark -> Color.Black.copy(alpha = 0.55f)
                         else -> MaterialTheme.colorScheme.surfaceContainerHighest
                     },
                     contentColor = when {

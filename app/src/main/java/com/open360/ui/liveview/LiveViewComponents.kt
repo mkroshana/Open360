@@ -28,17 +28,22 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
@@ -74,12 +79,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
@@ -89,6 +97,7 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
@@ -348,6 +357,10 @@ fun LiveViewFullscreenDialog(
     val reducedMotion = rememberReducedMotion()
     val enterMs = if (reducedMotion) 150 else 180
     val exitMs = 120
+    // Room for each bar's fade on the picture side, left out of the slide so it is as long as the bar's own
+    val topRoomPx = with(LocalDensity.current) { HudTopRoom.roundToPx() }
+    val bottomRoom = if (aids.zoom == null) HudBottomFade else 0.dp
+    val bottomRoomPx = with(LocalDensity.current) { bottomRoom.roundToPx() }
 
     Dialog(
         onDismissRequest = { if (!locked) onDismiss() },
@@ -469,23 +482,23 @@ fun LiveViewFullscreenDialog(
                         fadeIn(tween(enterMs, easing = EaseOutCubic))
                     } else {
                         fadeIn(tween(enterMs, easing = EaseOutCubic)) +
-                            slideInVertically(tween(enterMs, easing = EaseOutCubic)) { -it / 4 }
+                            slideInVertically(tween(enterMs, easing = EaseOutCubic)) { -(it - topRoomPx) / 4 }
                     },
                     exit = if (reducedMotion) {
                         fadeOut(tween(exitMs, easing = EaseOutCubic))
                     } else {
                         fadeOut(tween(exitMs, easing = EaseOutCubic)) +
-                            slideOutVertically(tween(exitMs, easing = EaseOutCubic)) { -it / 4 }
+                            slideOutVertically(tween(exitMs, easing = EaseOutCubic)) { -(it - topRoomPx) / 4 }
                     },
                     modifier = Modifier.align(Alignment.TopCenter)
                 ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(Color.Black.copy(alpha = 0.55f))
+                            .hudScrim(fromTop = true, fade = HudTopFade)
                             .statusBarsPadding()
                             .displayCutoutPadding()
-                            .padding(horizontal = 12.dp, vertical = 12.dp),
+                            .padding(start = 12.dp, top = 12.dp, end = 12.dp, bottom = 12.dp + HudTopRoom),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
@@ -565,23 +578,31 @@ fun LiveViewFullscreenDialog(
                         fadeIn(tween(enterMs, easing = EaseOutCubic))
                     } else {
                         fadeIn(tween(enterMs, easing = EaseOutCubic)) +
-                            slideInVertically(tween(enterMs, easing = EaseOutCubic)) { it / 4 }
+                            slideInVertically(tween(enterMs, easing = EaseOutCubic)) { (it - bottomRoomPx) / 4 }
                     },
                     exit = if (reducedMotion) {
                         fadeOut(tween(exitMs, easing = EaseOutCubic))
                     } else {
                         fadeOut(tween(exitMs, easing = EaseOutCubic)) +
-                            slideOutVertically(tween(exitMs, easing = EaseOutCubic)) { it / 4 }
+                            slideOutVertically(tween(exitMs, easing = EaseOutCubic)) { (it - bottomRoomPx) / 4 }
                     },
                     modifier = Modifier.align(Alignment.BottomCenter)
                 ) {
-                    Column(modifier = Modifier.fillMaxWidth()) {
+                    // One fade behind the zoom row and the bar together. The cutout at the top of the
+                    // phone is not this bar's to clear
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .hudScrim(fromTop = false, fade = HudBottomFade)
+                            .navigationBarsPadding()
+                            .windowInsetsPadding(
+                                WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom)
+                            )
+                            .padding(top = bottomRoom)
+                    ) {
                         if (aids.zoom != null) {
                             Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .background(Color.Black.copy(alpha = 0.55f))
-                                    .displayCutoutPadding(),
+                                modifier = Modifier.fillMaxWidth(),
                                 contentAlignment = Alignment.Center
                             ) {
                                 PreviewZoomChoices(
@@ -596,9 +617,6 @@ fun LiveViewFullscreenDialog(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .background(Color.Black.copy(alpha = 0.55f))
-                                    .navigationBarsPadding()
-                                    .displayCutoutPadding()
                                     .padding(horizontal = 20.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -712,9 +730,6 @@ fun LiveViewFullscreenDialog(
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .background(Color.Black.copy(alpha = 0.55f))
-                                    .navigationBarsPadding()
-                                    .displayCutoutPadding()
                                     .padding(horizontal = 20.dp, vertical = 14.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -780,6 +795,43 @@ fun LiveViewFullscreenDialog(
             }
         }
     }
+}
+
+/** Room added under the top bar's controls, and how far its fade runs back over them from there. */
+private val HudTopRoom = 20.dp
+private val HudTopFade = 52.dp
+
+/** As tall as the zoom row, which the bottom bar's fade runs behind. */
+private val HudBottomFade = 48.dp
+
+private const val HudScrimEdgeAlpha = 0.68f
+/** Behind the labels: dark enough for white text on the bars' chips over a white picture (4.5:1). */
+private const val HudScrimLabelAlpha = 0.63f
+
+/**
+ * How dark a bar's backing is [fromEdge] the screen's edge: strong across [solid], then gone over
+ * [fade]. Eased at both joints, as a straight ramp shows a line where it starts and stops.
+ */
+internal fun hudScrimAlpha(fromEdge: Float, solid: Float, fade: Float): Float {
+    fun ease(t: Float) = t * t * (3f - 2f * t)
+    return if (fromEdge < solid) {
+        HudScrimEdgeAlpha + (HudScrimLabelAlpha - HudScrimEdgeAlpha) * ease((fromEdge / solid).coerceAtLeast(0f))
+    } else {
+        HudScrimLabelAlpha * (1f - ease(((fromEdge - solid) / fade).coerceIn(0f, 1f)))
+    }
+}
+
+/** One dark gradient behind a whole bar, from the screen's edge to nothing at its picture side. */
+private fun Modifier.hudScrim(fromTop: Boolean, fade: Dp): Modifier = drawWithCache {
+    val fadePx = fade.toPx()
+    val solidPx = (size.height - fadePx).coerceAtLeast(0f)
+    fun stop(fromEdge: Float) =
+        fromEdge / size.height to Color.Black.copy(alpha = hudScrimAlpha(fromEdge, solidPx, fadePx))
+    // Enough stops that the curve reads as smooth
+    val stops = List(4) { stop(solidPx * it / 4) } + List(13) { stop(solidPx + fadePx * it / 12) }
+    val edge = if (fromTop) 0f else size.height
+    val brush = Brush.verticalGradient(*stops.toTypedArray(), startY = edge, endY = size.height - edge)
+    onDrawBehind { drawRect(brush) }
 }
 
 /** The one control left while the touch is locked: press and hold to unlock. */
