@@ -48,6 +48,10 @@ object CameraFileActions {
     fun toDownload(files: List<CameraMediaFile>, selectedKeys: Set<String>): List<CameraMediaFile> =
         files.filter { it.fileUrl in selectedKeys && !it.isImported }
 
+    /** The [files] with those just downloaded marked so. [saved] is where each is on the phone, by file URL. */
+    fun withDownloaded(files: List<CameraMediaFile>, saved: Map<String, String>): List<CameraMediaFile> =
+        files.map { file -> saved[file.fileUrl]?.let { file.copy(isImported = true, contentUri = it) } ?: file }
+
     /** The [picked] files as the camera's list has them now: they may have been downloaded since. */
     fun asListed(picked: List<CameraMediaFile>, listed: List<CameraMediaFile>): List<CameraMediaFile> {
         val byUrl = listed.associateBy { it.fileUrl }

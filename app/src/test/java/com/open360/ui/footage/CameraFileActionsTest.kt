@@ -19,6 +19,22 @@ class CameraFileActionsTest {
     private val mixed = listOf(clip(1), clip(2, video = false), clip(3), clip(4, video = false))
 
     @Test
+    fun aDownloadThatHasEndedIsMarkedAndPlaysFromThePhone() {
+        val onPhone = "content://media/external/downloads/7"
+        val marked = CameraFileActions.withDownloaded(mixed, mapOf("http://cam/3" to onPhone))
+        assertEquals(listOf(false, false, true, false), marked.map { it.isImported })
+        assertEquals(onPhone, marked[2].streamUri)
+        assertEquals("the others are left as they are", mixed - mixed[2], marked - marked[2])
+        assertEquals(emptyList<CameraMediaFile>(), CameraFileActions.toDownload(marked, setOf("http://cam/3")))
+    }
+
+    @Test
+    fun aDownloadNoLongerListedIsNotAddedBack() {
+        assertEquals(mixed, CameraFileActions.withDownloaded(mixed, mapOf("http://cam/9" to "content://media/external/downloads/7")))
+        assertEquals(mixed, CameraFileActions.withDownloaded(mixed, emptyMap()))
+    }
+
+    @Test
     fun shownFiltersByKind() {
         assertEquals(mixed, CameraFileActions.shown(mixed, CameraFileFilter.ALL))
         assertEquals(listOf("VID_1.mp4", "VID_3.mp4"), CameraFileActions.shown(mixed, CameraFileFilter.VIDEOS).map { it.name })

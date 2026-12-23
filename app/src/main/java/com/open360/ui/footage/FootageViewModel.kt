@@ -92,6 +92,10 @@ class FootageViewModel(application: Application) : AndroidViewModel(application)
     private var joinJob: Job? = null
     private val cameraListing = RepeatedRead(viewModelScope) { readCameraFiles() }
 
+    // Downloads that ended since the last reading of the camera's list began, which it may have missed:
+    // where each file is on the phone, by its URL on the camera
+    private val savedSinceReading = mutableMapOf<String, String>()
+
     private var camera = CameraPresence()
     private val capture = MutableStateFlow(CaptureState())
 
@@ -294,7 +298,7 @@ class FootageViewModel(application: Application) : AndroidViewModel(application)
         return CameraTarget(endpoint.host, wifiConnector.boundNetwork)
     }
 
-    /** Reads the camera's file list. A file downloaded while it is being read is found by reading it once more. */
+    /** Reads the camera's file list. Asked for while it is being read, it is read once more after that. */
     fun loadCameraFiles() {
         // Android reports the camera's Wi-Fi as joined on a thread of its own
         viewModelScope.launch { cameraListing.request() }
@@ -302,10 +306,11 @@ class FootageViewModel(application: Application) : AndroidViewModel(application)
 
     private suspend fun readCameraFiles() {
         val target = cameraTarget()
+        savedSinceReading.clear()
         _uiState.update { it.copy(isLoading = true) }
         val result = repository.fetchCameraFiles(target.host, target.network)
         if (result.isSuccess) {
-            val files = result.getOrDefault(emptyList())
+            val files = CameraFileActions.withDownloaded(result.getOrDefault(emptyList()), savedSinceReading)
             _uiState.update { state ->
                 val urls = files.map { it.fileUrl }.toSet()
                 val hasFiles = state.cameraFiles.isNotEmpty() && files.isNotEmpty()
@@ -447,9 +452,12 @@ class FootageViewModel(application: Application) : AndroidViewModel(application)
                     }
                 }
             }
-            if (result.isSuccess) {
+            val saved = result.getOrNull()
+            if (saved != null) {
+                // Shown at once: reading the camera's list again to find the file on the phone can take seconds
+                savedSinceReading[file.fileUrl] = saved.toString()
+                _uiState.update { it.copy(cameraFiles = CameraFileActions.withDownloaded(it.cameraFiles, savedSinceReading)) }
                 loadDownloadedFiles()
-                loadCameraFiles()
             } else {
                 _uiState.update {
                     it.copy(errorMessage = "Download failed: ${result.exceptionOrNull()?.message}")
