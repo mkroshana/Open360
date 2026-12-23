@@ -322,8 +322,7 @@ fun Open360App(
     val cameraPresence = CameraPresence(
         isOn = isReady,
         isCapturing = shutterBusy,
-        spaceLeft = ble.details.captureSecondsLeft ?: directState.captureSecondsLeft,
-        isFilePortTaken = directState.isConnected && directState.hostIp != null
+        spaceLeft = ble.details.captureSecondsLeft ?: directState.captureSecondsLeft
     )
     LaunchedEffect(cameraPresence) { footageViewModel.onCameraChanged(cameraPresence) }
     val inPhotoMode = effectiveCameraMode?.isPhoto == true

@@ -55,12 +55,4 @@ class CameraListUpdatesTest {
         assertEquals("nor while it is being joined", ListUpdate.NONE, next(isJoining = true, isJoined = false))
         assertEquals("nor while its name is being asked for", ListUpdate.NONE, next(isReading = true, isJoined = false))
     }
-
-    @Test
-    fun directControlOverWifiKeepsTheFilePort() {
-        val looked = CameraListUpdates.next(idle.copy(isFilePortTaken = true), true, false, false, true) {
-            throw AssertionError("the network is not looked at")
-        }
-        assertEquals(ListUpdate.NONE, looked)
-    }
 }

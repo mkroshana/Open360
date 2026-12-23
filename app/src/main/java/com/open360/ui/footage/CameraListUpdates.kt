@@ -7,9 +7,7 @@ data class CameraPresence(
     /** Recording or taking a photo, or starting or stopping one. */
     val isCapturing: Boolean = false,
     /** The seconds or photos left on its card, given anew once a recording or photo has been written. */
-    val spaceLeft: Int? = null,
-    /** Direct control over Wi-Fi has its file port, which takes one link at a time. */
-    val isFilePortTaken: Boolean = false
+    val spaceLeft: Int? = null
 )
 
 /** What the app does by itself to bring the camera's list up to date. */
@@ -47,7 +45,7 @@ object CameraListUpdates {
         mayJoin: Boolean,
         isJoined: () -> Boolean
     ): ListUpdate = when {
-        camera.isFilePortTaken || isJoining || (isReading && !hasFiles) -> ListUpdate.NONE
+        isJoining || (isReading && !hasFiles) -> ListUpdate.NONE
         isJoined() -> ListUpdate.READ
         hasFiles && camera.isOn && mayJoin && !isReading -> ListUpdate.JOIN_WIFI
         else -> ListUpdate.NONE
