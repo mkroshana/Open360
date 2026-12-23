@@ -28,6 +28,7 @@ import com.open360.core.model.CameraTransportMode
 import com.open360.core.network.CameraWifiConnector
 import com.open360.core.network.CameraWifiResolver
 import com.open360.core.network.CameraWifiStatus
+import com.open360.core.protocol.CameraTransportClient
 
 enum class FootageTab(val title: String) {
     CAMERA("Camera Wi-Fi"),
@@ -80,6 +81,9 @@ class FootageViewModel(application: Application) : AndroidViewModel(application)
 
     /** Waits for Live View to close its link, set by the activity: the camera's file port takes one at a time. */
     var awaitFilePort: suspend () -> Unit by repository::awaitFilePort
+
+    /** Direct control's link to that port, set by the activity: used when there is one, and left open. */
+    var directLink: suspend (hostIp: String) -> CameraTransportClient? by repository::directLink
 
     private val _uiState = MutableStateFlow(FootageUiState())
     val uiState: StateFlow<FootageUiState> = _uiState.asStateFlow()

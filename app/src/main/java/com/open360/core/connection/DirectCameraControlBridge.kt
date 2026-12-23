@@ -24,6 +24,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -71,6 +72,7 @@ class DirectCameraControlBridge private constructor(
 
     companion object {
         private const val TAG = "DirectControlBridge"
+        private val WIFI_MODES = setOf(CameraTransportMode.WIFI_SOFTAP, CameraTransportMode.WIFI_STATION)
     }
 
     private val scope = CoroutineScope(SupervisorJob() + ioDispatcher)
@@ -97,10 +99,20 @@ class DirectCameraControlBridge private constructor(
 
     fun activeTransportClient(): CameraTransportClient? = activeClient
 
+    /**
+     * The Wi-Fi link to the camera at [host], to be used and left open, as a GO 3S ends the link it has when
+     * a second one is opened. One being made is waited for. Null when there is none to that address.
+     */
+    suspend fun wifiLinkTo(host: String): CameraTransportClient? {
+        val settled = state.first { !it.isConnecting || it.transportMode !in WIFI_MODES }
+        return activeClient?.takeIf { settled.isConnected && settled.hostIp == host }
+    }
+
     internal suspend fun attachConnectedClientForTesting(
         client: CameraTransportClient,
         mode: CameraTransportMode = CameraTransportMode.WIFI_SOFTAP,
-        fallbackModel: Insta360CameraModel? = Insta360CameraModel.GO_3S
+        fallbackModel: Insta360CameraModel? = Insta360CameraModel.GO_3S,
+        hostIp: String? = null
     ) {
         synchronized(subModeLock) {
             activeClient = client
@@ -109,7 +121,8 @@ class DirectCameraControlBridge private constructor(
         _state.value = DirectConnectionState(
             transportMode = mode,
             isConnected = true,
-            cameraModel = fallbackModel
+            cameraModel = fallbackModel,
+            hostIp = hostIp
         )
         observeClient(client)
         queryInitialDetails(client, fallbackModel)

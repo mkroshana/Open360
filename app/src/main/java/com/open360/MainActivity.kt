@@ -100,6 +100,7 @@ class MainActivity : ComponentActivity() {
         footageViewModel.cameraLink = cameraViewModel.bleManager
         footageViewModel.connectionPreferences = connectionPreferences
         footageViewModel.awaitFilePort = { liveViewViewModel.awaitClosed() }
+        footageViewModel.directLink = { hostIp -> directBridge.wifiLinkTo(hostIp) }
         liveViewViewModel.cameraLink = cameraViewModel.bleManager
         liveViewViewModel.wifiConnector = footageViewModel.wifiConnector
         liveViewViewModel.connectionPreferences = connectionPreferences

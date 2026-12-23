@@ -26,6 +26,7 @@ import com.open360.core.gps.GpxParser
 import com.open360.core.gps.GpxTrackSummary
 import com.open360.core.model.CameraMediaFile
 import com.open360.core.network.CameraWifiConnector
+import com.open360.core.protocol.CameraTransportClient
 import com.open360.core.socket.CameraSocketClient
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -53,7 +54,10 @@ import java.util.concurrent.TimeUnit
 data class CameraFileInfo(val sizeBytes: Long?, val details: CameraFileDetails?)
 
 class FootageRepository(
-    private val context: Context
+    private val context: Context,
+    private val openLink: (hostIp: String, network: Network?) -> CameraTransportClient = { hostIp, network ->
+        CameraSocketClient(host = hostIp, network = network)
+    }
 ) {
     companion object {
         private const val TAG = "FootageRepository"
@@ -76,6 +80,10 @@ class FootageRepository(
     /** Waits until the rest of the app has closed its own link to port 6666. */
     @Volatile
     var awaitFilePort: suspend () -> Unit = {}
+
+    /** The link direct control has to port 6666 of the camera at an address, or null. */
+    @Volatile
+    var directLink: suspend (hostIp: String) -> CameraTransportClient? = { null }
 
     private val httpClient = OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS)
@@ -142,16 +150,17 @@ class FootageRepository(
         paths
     }
 
-    // Opens a link to the camera's port 6666 for [block] and closes it afterwards. One at a
-    // time: a GO 3S drops the link it has when a second one is opened.
+    // Runs [block] over direct control's link to the camera's port 6666, or over one opened for it
+    // and closed afterwards. One at a time: a GO 3S drops the link it has when a second one is opened.
     private suspend fun <T> withCameraFiles(
         hostIp: String,
         network: Network?,
         block: suspend (CameraFileClient) -> T
     ): T = cameraLink.withLock {
         awaitFilePort()
+        directLink(hostIp)?.let { return@withLock block(CameraFileClient(TransportCommandChannel(it))) }
         coroutineScope {
-            val client = CameraSocketClient(host = hostIp, network = network)
+            val client = openLink(hostIp, network)
             try {
                 client.connect(this)
                 block(CameraFileClient(TransportCommandChannel(client)))

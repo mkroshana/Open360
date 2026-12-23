@@ -2,6 +2,7 @@ package com.open360.core.connection
 
 import com.open360.core.ble.CameraMode
 import com.open360.core.ble.Go2BleProtocol
+import com.open360.core.model.CameraTransportMode
 import com.open360.core.protocol.CameraNotification
 import com.open360.core.protocol.CameraTransportClient
 import com.open360.core.protocol.LiveStreamProtocol
@@ -16,6 +17,7 @@ import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.ByteArrayOutputStream
@@ -106,6 +108,27 @@ class DirectCameraControlBridgeTest {
         writeVarint(out, options.size)
         out.write(options)
         return out.toByteArray()
+    }
+
+    @Test
+    fun theWifiLinkIsGivenForItsOwnAddressUntilItEnds() = runTest {
+        val bridge = DirectCameraControlBridge(UnconfinedTestDispatcher(testScheduler))
+        assertNull("none before connecting", bridge.wifiLinkTo("192.168.42.1"))
+
+        val client = FakeDirectTransportClient()
+        bridge.attachConnectedClientForTesting(client, hostIp = "192.168.42.1")
+        assertSame(client, bridge.wifiLinkTo("192.168.42.1"))
+        assertNull("another address may be another camera", bridge.wifiLinkTo("192.168.49.1"))
+
+        client.disconnect()
+        assertNull("the link has ended", bridge.wifiLinkTo("192.168.42.1"))
+    }
+
+    @Test
+    fun aUsbLinkIsNotAWifiLink() = runTest {
+        val bridge = DirectCameraControlBridge(UnconfinedTestDispatcher(testScheduler))
+        bridge.attachConnectedClientForTesting(FakeDirectTransportClient(), mode = CameraTransportMode.USB_C_DIRECT)
+        assertNull(bridge.wifiLinkTo("192.168.42.1"))
     }
 
     @Test
