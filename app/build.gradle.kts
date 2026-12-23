@@ -145,4 +145,10 @@ dependencies {
     androidTestImplementation(platform(libs.androidx.compose.bom))
 
     debugImplementation(libs.androidx.compose.ui.tooling)
+
+    constraints {
+        androidLintTool(libs.guava) {
+            because("lint itself brings in 33.4.0, which has a known flaw (GHSA-xxph-c9ww-hj94)")
+        }
+    }
 }

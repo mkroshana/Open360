@@ -43,4 +43,10 @@ dependencies {
 
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)
+
+    constraints {
+        androidLintTool(libs.guava) {
+            because("lint itself brings in 33.4.0, which has a known flaw (GHSA-xxph-c9ww-hj94)")
+        }
+    }
 }
