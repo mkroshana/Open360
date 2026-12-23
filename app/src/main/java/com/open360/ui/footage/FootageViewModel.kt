@@ -79,7 +79,7 @@ class FootageViewModel(application: Application) : AndroidViewModel(application)
     var cameraLink: GpsRemoteBleManager? = null
     var connectionPreferences: ConnectionPreferences? = null
 
-    /** Waits for Live View to close its link, set by the activity: the camera's file port takes one at a time. */
+    /** Waits until Live View has closed its link, set by the activity: the camera's file port takes one at a time. */
     var awaitFilePort: suspend () -> Unit by repository::awaitFilePort
 
     /** Direct control's link to that port, set by the activity: used when there is one, and left open. */

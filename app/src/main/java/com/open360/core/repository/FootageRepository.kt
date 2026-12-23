@@ -77,7 +77,7 @@ class FootageRepository(
     private val thumbnailFetches = Semaphore(THUMBNAIL_FETCHES)
     private val cameraLink = Mutex()
 
-    /** Waits until the rest of the app has closed its own link to port 6666. */
+    /** Waits until Live View is not running and has closed its link to port 6666. */
     @Volatile
     var awaitFilePort: suspend () -> Unit = {}
 

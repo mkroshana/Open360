@@ -256,4 +256,17 @@ class LiveViewViewModelTest {
         reply.complete(Unit)
         waiting.join()
     }
+
+    @Test
+    fun awaitClosedWaitsForALiveViewThatIsRunning() = runTest(testDispatcher) {
+        val viewModel = LiveViewViewModel(FakeApplication()).apply {
+            socketClientOverrideForTesting = FakeTransportClient()
+        }
+        viewModel.startLiveView()
+        val waiting = launch { viewModel.awaitClosed() }
+        assertFalse("Live View has the link", waiting.isCompleted)
+
+        viewModel.stopLiveView()
+        waiting.join()
+    }
 }

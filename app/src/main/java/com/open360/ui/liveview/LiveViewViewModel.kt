@@ -37,6 +37,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -635,8 +636,9 @@ class LiveViewViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    /** Returns once a stopped Live View has told the camera so and closed its link. */
+    /** Returns once Live View is not running, has told the camera so and has closed its link. */
     suspend fun awaitClosed() {
+        uiState.first { it.status == LiveViewStatus.IDLE || it.status == LiveViewStatus.ERROR }
         teardownJob?.join()
     }
 
