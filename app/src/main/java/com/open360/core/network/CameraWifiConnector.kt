@@ -260,9 +260,10 @@ class CameraWifiConnector(private val context: Context) {
         }
 
     /**
-     * Requests connection to the camera's Wi-Fi network programmatically.
+     * Requests connection to the camera's Wi-Fi network programmatically. Ends a request under way,
+     * so it is only made through [ensureConnected].
      */
-    fun connect(
+    private fun connect(
         targetSsid: String,
         passphrase: String,
         onConnected: (() -> Unit)? = null,

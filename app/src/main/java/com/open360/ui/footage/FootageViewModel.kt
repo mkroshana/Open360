@@ -85,6 +85,7 @@ class FootageViewModel(application: Application) : AndroidViewModel(application)
     val uiState: StateFlow<FootageUiState> = _uiState.asStateFlow()
 
     private var downloadJobs = mutableMapOf<String, Job>()
+    private var joinJob: Job? = null
     private val cameraListing = RepeatedRead(viewModelScope) { readCameraFiles() }
 
     private var camera = CameraPresence()
@@ -130,7 +131,7 @@ class FootageViewModel(application: Application) : AndroidViewModel(application)
         val state = _uiState.value
         when (state.currentTab) {
             FootageTab.CAMERA -> {
-                if (state.cameraFiles.isEmpty() && !state.isLoading && state.wifiStatus != CameraWifiStatus.CONNECTING) {
+                if (state.cameraFiles.isEmpty() && !state.isLoading) {
                     if (wifiConnector.checkAndBindExistingCameraNetwork()) {
                         loadCameraFiles()
                     } else {
@@ -237,10 +238,11 @@ class FootageViewModel(application: Application) : AndroidViewModel(application)
 
     /**
      * Joins the camera's Wi-Fi using Connection Methods settings (manual SSID/password or Station IP),
-     * BLE-supplied credentials, or legacy `"88888888"` default fallback.
+     * BLE-supplied credentials, or legacy `"88888888"` default fallback. Then reads the camera's list.
      */
     fun connectCameraWifi() {
-        viewModelScope.launch {
+        if (joinJob?.isActive == true) return
+        joinJob = viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true) }
             val settings = connectionPreferences?.settings?.value
             val transport = settings?.preferredTransport ?: CameraTransportMode.WIFI_SOFTAP
@@ -264,16 +266,12 @@ class FootageViewModel(application: Application) : AndroidViewModel(application)
                 return@launch
             }
 
-            wifiConnector.connect(
-                targetSsid = creds.ssid,
-                passphrase = creds.password,
-                onConnected = {
-                    loadCameraFiles()
-                },
-                onFailed = { _ ->
-                    showListProblem("Camera Wi-Fi (${creds.ssid}) not reached. Make sure the camera is on.")
-                }
-            )
+            // Shares a join that direct control has under way: a second request would end it
+            if (wifiConnector.ensureConnected(creds.ssid, creds.password).isSuccess) {
+                loadCameraFiles()
+            } else {
+                showListProblem("Camera Wi-Fi (${creds.ssid}) not reached. Make sure the camera is on.")
+            }
         }
     }
 
