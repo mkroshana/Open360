@@ -115,5 +115,7 @@ jobs:
           # The version's changelog, then GitHub's link to the full list of commits
           body_path: ${{ env.CHANGELOG }}
           generate_release_notes: true
-          prerelease: ${{ contains(github.ref_name, '-') }}
+          # Betas too: GitHub never shows a pre-release as the latest one on the repository's page
+          prerelease: false
+          make_latest: true
           files: release-artifacts/*

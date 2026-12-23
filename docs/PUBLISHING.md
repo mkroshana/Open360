@@ -132,7 +132,7 @@ If publishing under a **personal Google Play Developer account** created after N
 
 ## 3. GitHub Releases Setup
 
-Release builds are automated in [`.github/workflows/release.yml`](../.github/workflows/release.yml) on tags matching `v*` (e.g., `v0.2.0-beta.1`) or manual `workflow_dispatch`. Tags containing `-` (such as `-beta.1` or `-rc.1`) are automatically marked as GitHub Pre-releases.
+Release builds are automated in [`.github/workflows/release.yml`](../.github/workflows/release.yml) on tags matching `v*` (e.g., `v0.2.0-beta.1`) or manual `workflow_dispatch`. Every tag, betas included, is published as a full release and marked **Latest**, because GitHub never shows a pre-release as the latest one on the repository's page.
 
 ### Required Repository Secrets
 
