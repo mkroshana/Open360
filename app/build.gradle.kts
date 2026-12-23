@@ -126,6 +126,8 @@ dependencies {
     implementation(libs.coil.compose)
     implementation(libs.androidx.media3.exoplayer)
     implementation(libs.androidx.media3.ui)
+    // Replaces Guava 33.3.1 brought in by Media3, which has a known flaw (GHSA-xxph-c9ww-hj94)
+    implementation(libs.guava)
     implementation(libs.androidx.documentfile)
     implementation(libs.androidx.exifinterface)
     // Hands the connection settings to the watch app
