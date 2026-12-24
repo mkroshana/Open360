@@ -7,6 +7,7 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.os.Binder
 import android.os.Build
@@ -37,7 +38,13 @@ class GpsTrackerService : Service() {
 
     companion object {
         private const val TAG = "GpsTrackerService"
-        private const val CHANNEL_ID = "open360_gps_tracking_channel"
+        // The phone's channel. Android counts a channel of low importance as silent, and a phone can
+        // be set not to show those on its lock screen, where the shutter button is needed most, so
+        // this one is of default importance and has no sound instead.
+        private const val CHANNEL_ID = "open360_camera_connection"
+        // The watch's channel, and up to 0.3.0 the phone's: of low importance, which an app cannot
+        // raise once the channel is there
+        private const val LOW_CHANNEL_ID = "open360_gps_tracking_channel"
         private const val NOTIFICATION_ID = 2001
         private const val NOTIFICATION_TITLE = "Camera Connected"
 
@@ -139,7 +146,23 @@ class GpsTrackerService : Service() {
             }
             context.startService(intent)
         }
+
+        /**
+         * The importance of the phone's channel, given that of the low one it replaces (null when
+         * there is none). Any other than low was set by the user, who may have switched the
+         * notification off, and is kept.
+         */
+        internal fun phoneChannelImportance(replaced: Int?): Int =
+            if (replaced == null || replaced == NotificationManager.IMPORTANCE_LOW) {
+                NotificationManager.IMPORTANCE_DEFAULT
+            } else {
+                replaced
+            }
     }
+
+    // The watch shows its notification on its face as an ongoing activity, which low importance does for
+    private val onWatch by lazy { packageManager.hasSystemFeature(PackageManager.FEATURE_WATCH) }
+    private val channelId get() = if (onWatch) LOW_CHANNEL_ID else CHANNEL_ID
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var bleManager: GpsRemoteBleManager? = null
@@ -272,16 +295,26 @@ class GpsTrackerService : Service() {
     }
 
     private fun createNotificationChannel() {
-        val channel = NotificationChannel(
-            CHANNEL_ID,
-            "Camera Connection",
+        val nm = getSystemService(NotificationManager::class.java)
+        val importance = if (onWatch) {
             NotificationManager.IMPORTANCE_LOW
-        ).apply {
+        } else {
+            phoneChannelImportance(nm.getNotificationChannel(LOW_CHANNEL_ID)?.importance)
+        }
+        val channel = NotificationChannel(channelId, "Camera Connection", importance).apply {
             description = "Shown while Open360 is connected to the camera and sending it GPS"
             setShowBadge(false)
+            setSound(null, null)
+            enableVibration(false)
         }
-        val nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(channel)
+        if (onWatch) return
+        try {
+            nm.deleteNotificationChannel(LOW_CHANNEL_ID)
+        } catch (e: SecurityException) {
+            // Refused while a running service still shows its notification on it
+            Log.w(TAG, "Could not delete the notification channel used before", e)
+        }
     }
 
     private fun buildNotification(text: String): Notification {
@@ -293,14 +326,15 @@ class GpsTrackerService : Service() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
 
-        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
+        val builder = NotificationCompat.Builder(this, channelId)
             .setContentTitle(shownTitle)
             .setContentText(text)
             .setSmallIcon(com.open360.core.R.drawable.ic_open360_mark)
             .setContentIntent(pendingIntent)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
-            .setPriority(NotificationCompat.PRIORITY_LOW)
+        // Without a sound a change of the phone's could still light up its sleeping display
+        if (!onWatch) builder.setSilent(true)
         // A recording's time is counted by the notification itself, from when it started
         val countFrom = shownCountFromMs
         if (countFrom != null) {
