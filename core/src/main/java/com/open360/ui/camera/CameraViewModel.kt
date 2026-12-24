@@ -17,6 +17,7 @@ import com.open360.core.ble.Go2BleProtocol
 import com.open360.core.ble.GpsRemoteBleManager
 import com.open360.core.ble.InstaGpsRemoteGattServer
 import com.open360.core.ble.InstaGpsRemoteServerState
+import com.open360.core.ble.RecordStamps
 import com.open360.core.ble.WakeUpRegistration
 import com.open360.core.gps.CameraAlertNotifications
 import com.open360.core.gps.GpsFix
@@ -122,7 +123,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         private const val GPS_TIME_FROM_FIX_WITHIN_MS = 60_000L
 
         // How long a recording's GPS records wait for the camera's clock to be read; it takes
-        // about 8 s from the camera starting to answer, and 15 s when the clock is also set
+        // about 8 s from the camera starting to answer, and about 6 s after the clock was set
         private const val WAIT_FOR_CAMERA_CLOCK_MS = 15_000L
 
         // The other app's snapshots (PeerSnapshot): it counts as open for this long after the last.
@@ -289,11 +290,11 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     private var recordingTimerJob: Job? = null
     private var gpsStreamJob: Job? = null
     private var trackedStreamStartAtMs: Long? = null
-    // The recording whose GPS records are being stamped, when the app first saw it, and how much
-    // later than their moments its records are stamped (CameraClock.stampOffsetMs), fixed once known
+    // The recording whose GPS records are being stamped, when the app first saw it, and what
+    // gives its records their times, fixed once the camera's clock is known
     private var stampedStreamStartMs: Long? = null
     private var streamSeenAtMs = 0L
-    private var stampOffsetMs: Long? = null
+    private var recordStamps: RecordStamps? = null
     // The camera's mode as last reported, so the Video and Photo choice follows each new report
     private var followedSubModes: Go2BleProtocol.SubModes? = null
     private var backgroundServiceRunning = false
@@ -323,7 +324,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         // is not started here. The app connects out to the camera and uploads GPS over that link.
         // The two cannot run together: there is only one LE link between phone and camera.
 
-        // The camera's clock is read and set against GPS time
+        // The camera's clock is set by GPS time
         bleManager.setGpsTimeSource { elapsedMs -> gpsTimeline.utcAt(elapsedMs, GPS_TIME_FROM_FIX_WITHIN_MS) }
 
         // Collect GATT server state updates (Architecture A: GPS Remote)
@@ -761,16 +762,21 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             return StreamHandover(next, resumed.handover.stampOffsetMs, gpsBehindPictureMs, resumed.fixes.fixesFrom(next - HANDOVER_FIXES_MS))
         }
         val next = gpsSchedule.nextMoment() ?: return null
-        val offset = stampOffsetMs ?: return null
-        // As the records were stamped: with no fix near, the device's own clock gives the time
-        val nextUtc = gpsTimeline.utcAt(next, GPS_TIME_FROM_FIX_WITHIN_MS)
-            ?: (System.currentTimeMillis() - (SystemClock.elapsedRealtime() - next))
+        val stamps = recordStamps ?: return null
+        val nextUtc = timeAt(next)
+        // The records' times run on over the move, whichever clock gave that one
+        val offset = stamps.of(next) - nextUtc
         return StreamHandover(nextUtc, offset, gpsBehindPictureMs, gpsTimeline.fixesFrom(next - HANDOVER_FIXES_MS).map { it.inGpsTime() })
     }
 
+    /** GPS time at [elapsedMs], a moment on this device's running clock; with no fix near, by its date and time. */
+    private fun timeAt(elapsedMs: Long): Long =
+        gpsTimeline.utcAt(elapsedMs, GPS_TIME_FROM_FIX_WITHIN_MS)
+            ?: (System.currentTimeMillis() - (SystemClock.elapsedRealtime() - elapsedMs))
+
     // A recording's stream can be handed over once its records are being stamped
     private fun isStreamReadyToHandOver(camera: BleCameraState): Boolean =
-        camera.gpsStreamStartAtMs == null || stampOffsetMs != null || resumedStream?.active == true
+        camera.gpsStreamStartAtMs == null || recordStamps != null || resumedStream?.active == true
 
     private fun isRelayingFixes(): Boolean = SystemClock.elapsedRealtime() < relayFixesUntilMs
 
@@ -1333,30 +1339,31 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 if (streamStart != stampedStreamStartMs) {
                     stampedStreamStartMs = streamStart
                     streamSeenAtMs = scheduledMs
-                    stampOffsetMs = null
+                    recordStamps = null
                 }
                 // The stamps need the camera's clock, which is read once the camera answers, so
                 // a recording started straight away waits a little for it
-                if (streamStart != null && stampOffsetMs == null) {
-                    val clockOffset = ble.cameraClockOffsetMs
-                    if (clockOffset == null && scheduledMs - streamSeenAtMs < WAIT_FOR_CAMERA_CLOCK_MS) return@runAtFixedRate
-                    // Fixed for the whole recording. Without a reading the clock is taken as right,
-                    // as it was set on an earlier connection.
-                    stampOffsetMs = CameraClock.stampOffsetMs(clockOffset ?: 0L, ble.recordingCaptureState())
-                    Log.i(TAG, "GPS records stamped ${stampOffsetMs} ms after their moments (camera clock ${clockOffset ?: "not read"})")
+                if (streamStart != null && recordStamps == null) {
+                    val cameraClock = ble.cameraClockAtBootMs
+                    if (cameraClock == null && scheduledMs - streamSeenAtMs < WAIT_FOR_CAMERA_CLOCK_MS) return@runAtFixedRate
+                    // Fixed for the whole recording
+                    val stamps = RecordStamps(cameraClock, ble.recordingCaptureState(), ::timeAt)
+                    recordStamps = stamps
+                    val gpsTime = gpsTimeline.utcAt(scheduledMs, GPS_TIME_FROM_FIX_WITHIN_MS)
+                    Log.i(TAG, "GPS records stamped by ${if (cameraClock != null) "the camera's clock" else "GPS time, as the camera's clock was not read"}" +
+                        (gpsTime?.let { ", ${stamps.of(scheduledMs) - it} ms after their moments" } ?: ", with no fix yet"))
                 }
                 // A video moment uses the GPS from gpsBehindPictureMs later, so it is ready
                 // once a fix that late has arrived
                 val coveredUpTo = gpsTimeline.newestFixMs()?.let { it - gpsBehindPictureMs }
                 val room = MAX_GPS_BACKLOG - bleManager.gpsBacklog()
                 if (room <= 0) return@runAtFixedRate
+                // None are due without a recording, whose stamps are known by now
+                val stamps = recordStamps ?: return@runAtFixedRate
                 for (moment in gpsSchedule.due(scheduledMs, coveredUpTo, max = room)) {
                     val sample = gpsTimeline.sampleAt(moment + gpsBehindPictureMs)
-                    // With no fix near, the phone's own clock gives the moment's time
-                    val momentUtc = gpsTimeline.utcAt(moment, GPS_TIME_FROM_FIX_WITHIN_MS)
-                        ?: (System.currentTimeMillis() - (SystemClock.elapsedRealtime() - moment))
                     bleManager.addGpsFix(
-                        timestampMs = momentUtc + (stampOffsetMs ?: 0L),
+                        timestampMs = stamps.of(moment),
                         latitude = sample?.latitude ?: 0.0,
                         longitude = sample?.longitude ?: 0.0,
                         speedMps = sample?.speedMps ?: 0.0,
@@ -1375,9 +1382,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
      * with its moments and fixes in GPS time and stamped with the offset it was handed.
      */
     private fun sendResumedRecords(resumed: ResumedStream, nowMs: Long) {
-        // GPS time now, from this device's fixes, or its own clock before it has any
-        val nowUtc = gpsTimeline.utcAt(nowMs, GPS_TIME_FROM_FIX_WITHIN_MS)
-            ?: (System.currentTimeMillis() - (SystemClock.elapsedRealtime() - nowMs))
+        val nowUtc = timeAt(nowMs)
         val coveredUpTo = resumed.fixes.newestFixMs()?.let { it - gpsBehindPictureMs }
         val room = MAX_GPS_BACKLOG - bleManager.gpsBacklog()
         if (room <= 0) return

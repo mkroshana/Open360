@@ -10,10 +10,9 @@ import kotlin.math.ceil
  * catching up on a backlog after the link moved during a recording (2026-10-25) lost about two
  * records a second, from 15 s in, when sent twelve a second (clip 195), and about ten a second,
  * from 3 s in, when sent twenty a second, four to a message (clip 196); sent ten a second it lost
- * none, in messages of one record or four. Insta360 Studio places the records on the video by
- * counting them, so one lost record shifts everything after it. Records therefore go out at no
- * more than [perSecond], with never more than [maxBurst] together. A backlog is not caught up:
- * it is sent late, and the end of the clip goes without as much GPS.
+ * none, in messages of one record or four. So records go out at no more than [perSecond], with
+ * never more than [maxBurst] together. A backlog is not caught up: it is sent late, and the end
+ * of the clip goes without as much GPS.
  */
 class GpsSendPacer(private val perSecond: Double, private val maxBurst: Int) {
 

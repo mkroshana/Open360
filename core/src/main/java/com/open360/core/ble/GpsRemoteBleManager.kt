@@ -142,9 +142,10 @@ data class BleCameraState(
     // Set once the camera has not answered on the link for a few seconds: it is off, and nothing
     // needs to run until it answers
     val isLinkIdle: Boolean = false,
-    // How far the clock the camera stamps clips with is ahead of GPS time, read on this link
-    // (CameraClock); null until read, and forgotten once the camera stops answering or the link ends
-    val cameraClockOffsetMs: Long? = null,
+    // What the clock the camera stamps clips with read when this device's elapsedRealtime was 0,
+    // which gives its reading at any moment (CameraClock); null until read on this link, and
+    // forgotten once the camera stops answering or the link ends
+    val cameraClockAtBootMs: Long? = null,
     // The camera's battery as it last reported it, forgotten once it stops answering or the link ends
     val batteryPercent: Int? = null,
     val isCharging: Boolean = false,
@@ -292,9 +293,9 @@ class GpsRemoteBleManager(
         private const val SILENT_LINK_MS = 3000L
 
         // The camera's clock (CameraClock) is read this long after the camera starts answering
-        // and after each recording, once GPS time is known, waiting this long at most for a fix.
-        // It is asked for this many times this far apart, across its ticks, and the reading is
-        // kept when it is good to this much.
+        // and after each recording. It is asked for this many times this far apart, across its
+        // ticks, and the reading is kept when it is good to this much. Whether it is right shows
+        // once GPS time is known, waiting this long at most for a fix.
         private const val CLOCK_SYNC_DELAY_MS = 3000L
         private const val CLOCK_WAIT_FOR_GPS_MS = 120_000L
         private const val CLOCK_READINGS = 24
@@ -445,9 +446,8 @@ class GpsRemoteBleManager(
 
     // Requests for the camera's clock in flight, by sequence number, with when each was sent,
     // and what their answers gave
-    private data class ClockAnswer(val sentAtMs: Long, val answeredAtMs: Long, val utcSeconds: Long)
     private val clockQueries = ConcurrentHashMap<Int, Long>()
-    private val clockAnswers = ConcurrentLinkedQueue<ClockAnswer>()
+    private val clockAnswers = ConcurrentLinkedQueue<CameraClock.Reading>()
     @Volatile
     private var clockJob: Job? = null
 
@@ -778,7 +778,7 @@ class GpsRemoteBleManager(
                     isTakingPhoto = false,
                     batteryPercent = null,
                     isCharging = false,
-                    cameraClockOffsetMs = null,
+                    cameraClockAtBootMs = null,
                     isCameraWifiReady = false,
                     details = CameraDetails()
                 )
@@ -1083,7 +1083,7 @@ class GpsRemoteBleManager(
                     isTakingPhoto = false,
                     batteryPercent = null,
                     isCharging = false,
-                    cameraClockOffsetMs = null,
+                    cameraClockAtBootMs = null,
                     cameraModel = null,
                     reportedDeviceType = null,
                     reportedSerialNumber = null,
@@ -1576,36 +1576,53 @@ class GpsRemoteBleManager(
     }
 
     /**
-     * Reads the camera's clock against GPS time, sets it when it is further than
-     * [CLOCK_SET_THRESHOLD_MS] out and nothing is recording, and keeps how far ahead it is
-     * ([BleCameraState.cameraClockOffsetMs]) for stamping the GPS records.
+     * Reads the camera's clock ([BleCameraState.cameraClockAtBootMs]) for stamping the GPS
+     * records, which takes no fix. Once GPS time is known, and with nothing recording, it is set
+     * when it is further than [CLOCK_SET_THRESHOLD_MS] out, and read again.
      */
     private fun scheduleClockSync() {
         clockJob?.cancel()
         clockJob = scope.launch {
             delay(CLOCK_SYNC_DELAY_MS)
+            var clock = readClock()
+            if (clock == null && cameraIsOn() && !isCapturing()) {
+                delay(5000L)
+                if (cameraIsOn() && !isCapturing()) clock = readClock()
+            }
+            val read = clock ?: return@launch
+            _state.update { it.copy(cameraClockAtBootMs = read.ms) }
+
             val giveUpAt = SystemClock.elapsedRealtime() + CLOCK_WAIT_FOR_GPS_MS
-            while (gpsTimeAt?.invoke(SystemClock.elapsedRealtime()) == null) {
+            var gpsAtBoot = gpsTimeAtBoot()
+            while (gpsAtBoot == null) {
                 if (!cameraIsOn() || SystemClock.elapsedRealtime() > giveUpAt) {
-                    Log.w(TAG, "Camera clock not read: no GPS time")
+                    Log.w(TAG, "Camera clock not checked: no GPS time")
                     return@launch
                 }
                 delay(2000)
+                gpsAtBoot = gpsTimeAtBoot()
             }
-            var offset = readClock()
-            if (offset == null && cameraIsOn() && !isCapturing()) {
-                delay(5000L)
-                if (cameraIsOn() && !isCapturing()) offset = readClock()
-            }
-            val measured = offset ?: return@launch
-            if (abs(measured.ms) > CLOCK_SET_THRESHOLD_MS && !isCapturing() && setClock(measured)) {
-                delay(CLOCK_SET_SETTLE_MS)
-                val updated = readClock() ?: return@launch
-                _state.update { it.copy(cameraClockOffsetMs = updated.ms) }
-            } else {
-                _state.update { it.copy(cameraClockOffsetMs = measured.ms) }
-            }
+            logClock(read, gpsAtBoot)
+            val aheadMs = read.ms - gpsAtBoot
+            if (abs(aheadMs) <= CLOCK_SET_THRESHOLD_MS || isCapturing()) return@launch
+            val setAheadMs = setClock(aheadMs) ?: return@launch
+            delay(CLOCK_SET_SETTLE_MS)
+            val updated = readClock()?.also { logClock(it, gpsAtBoot) }
+            if (!cameraIsOn()) return@launch
+            // If it could not be read again it is taken to be where it was set
+            _state.update { it.copy(cameraClockAtBootMs = updated?.ms ?: (gpsAtBoot + setAheadMs)) }
         }
+    }
+
+    /** What GPS time was when elapsedRealtime was 0, or null with no fix near to tell by. */
+    private fun gpsTimeAtBoot(): Long? {
+        val now = SystemClock.elapsedRealtime()
+        return gpsTimeAt?.invoke(now)?.let { it - now }
+    }
+
+    private fun logClock(clock: CameraClock.Offset, gpsAtBootMs: Long) {
+        Log.i(TAG, "Camera clock is ${clock.ms - gpsAtBootMs} ms ahead of GPS time " +
+            "(${clock.lowMs - gpsAtBootMs} to ${clock.highMs - gpsAtBootMs} ms)")
     }
 
     /** Whether a recording is starting or may be running, when the camera's clock must not be changed. */
@@ -1616,7 +1633,7 @@ class GpsRemoteBleManager(
 
     /**
      * Asks for the camera's clock [CLOCK_READINGS] times, across its ticks, and works out how far
-     * it is ahead of GPS time. Null when the answers do not pin it down.
+     * it is from elapsedRealtime. Null when the answers do not pin it down.
      */
     private suspend fun readClock(): CameraClock.Offset? {
         clockQueries.clear()
@@ -1634,39 +1651,36 @@ class GpsRemoteBleManager(
         }
         delay(CLOCK_LAST_ANSWER_MS)
         clockQueries.clear()
-        val toGps = gpsTimeAt ?: return null
-        val readings = clockAnswers.mapNotNull { answer ->
-            val asked = toGps(answer.sentAtMs) ?: return@mapNotNull null
-            val answered = toGps(answer.answeredAtMs) ?: return@mapNotNull null
-            CameraClock.Reading(asked, answered, answer.utcSeconds)
-        }
+        val readings = clockAnswers.toList()
         val offset = CameraClock.offset(readings)
         if (offset == null || offset.uncertaintyMs > CLOCK_MAX_UNCERTAINTY_MS) {
             Log.w(TAG, "Camera clock not read: ${readings.size} answers, " +
-                (offset?.let { "${it.lowMs} to ${it.highMs} ms" } ?: "not agreeing"))
+                (offset?.let { "good to ${it.uncertaintyMs} ms" } ?: "not agreeing"))
             return null
         }
-        Log.i(TAG, "Camera clock is ${offset.ms} ms ahead of GPS time (${offset.lowMs} to ${offset.highMs} ms, ${readings.size} answers)")
+        Log.i(TAG, "Camera clock read, good to ${offset.uncertaintyMs} ms (${readings.size} answers)")
         return offset
     }
 
     /**
-     * Sets the camera's clock as near GPS time as its own fraction of a second allows
-     * (CameraClock.planSet). False when it was not sent, as a recording started meanwhile.
+     * Sets the camera's clock, now [aheadMs] ahead of GPS time, as near it as its own fraction of
+     * a second allows (CameraClock.planSet). Returns how far ahead it is then to be, or null when
+     * it was not sent, as a recording started meanwhile.
      */
-    private suspend fun setClock(measured: CameraClock.Offset): Boolean {
-        val toGps = gpsTimeAt ?: return false
-        val nowUtc = toGps(SystemClock.elapsedRealtime()) ?: return false
-        val plan = CameraClock.planSet(nowUtc, measured.ms, CLOCK_SET_LEAD_MS)
+    private suspend fun setClock(aheadMs: Long): Long? {
+        val nowUtc = gpsTimeAt?.invoke(SystemClock.elapsedRealtime()) ?: return null
+        val plan = CameraClock.planSet(nowUtc, aheadMs, CLOCK_SET_LEAD_MS)
         delay(plan.handleAtUtcMs - nowUtc - CLOCK_SET_WRITE_AHEAD_MS)
-        if (isCapturing() || !cameraIsOn()) return false
+        if (isCapturing() || !cameraIsOn()) return null
+        // What was read no longer holds, so a recording started now waits for the next reading
+        _state.update { it.copy(cameraClockAtBootMs = null) }
         val zone = TimeZone.getDefault()
         val payload = Go2BleProtocol.buildSetClockPayload(plan.utcSeconds, zone.getOffset(System.currentTimeMillis()) / 1000, zone.id)
         queuePacket(
             Go2BleProtocol.encodeMessagePacket(Go2BleProtocol.encodeInnerMessage(Go2BleProtocol.CMD_SET_OPTIONS, nextSeq(), payload))
         )
         Log.i(TAG, "Setting the camera's clock to ${plan.utcSeconds} UTC, to be ${plan.expectedOffsetMs} ms ahead of GPS time")
-        return true
+        return plan.expectedOffsetMs
     }
 
     private suspend fun answersWithin(timeoutMs: Long): Boolean =
@@ -1877,7 +1891,7 @@ class GpsRemoteBleManager(
                     }
                     clockQueries.remove(inner.sequence)?.let { sentAt ->
                         Go2BleProtocol.parseClockReply(inner.payload)?.let { seconds ->
-                            clockAnswers.add(ClockAnswer(sentAt, SystemClock.elapsedRealtime(), seconds))
+                            clockAnswers.add(CameraClock.Reading(sentAt, SystemClock.elapsedRealtime(), seconds))
                         }
                     }
                     if (inner.sequence == startCaptureSeq) {
@@ -2604,7 +2618,7 @@ class GpsRemoteBleManager(
                     isTakingPhoto = false,
                     batteryPercent = null,
                     isCharging = false,
-                    cameraClockOffsetMs = null,
+                    cameraClockAtBootMs = null,
                     cameraModel = null,
                     reportedDeviceType = null,
                     reportedSerialNumber = null,

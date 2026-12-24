@@ -9,11 +9,11 @@ class CameraClockTest {
 
     private val base = 1_792_180_000_000L
 
-    /** Option 12 as a camera whose clip clock is [offsetMs] ahead would answer a request handled at [utcMs]. */
-    private fun reading(askedUtcMs: Long, answeredUtcMs: Long, offsetMs: Long): CameraClock.Reading {
-        val handled = (askedUtcMs + answeredUtcMs) / 2
+    /** Option 12 as a camera whose clip clock is [offsetMs] ahead of the times given would answer. */
+    private fun reading(askedMs: Long, answeredMs: Long, offsetMs: Long): CameraClock.Reading {
+        val handled = (askedMs + answeredMs) / 2
         val seconds = Math.floorDiv(handled + offsetMs - CameraClock.READING_BEHIND_CLIP_CLOCK_MS, 1000L)
-        return CameraClock.Reading(askedUtcMs, answeredUtcMs, seconds)
+        return CameraClock.Reading(askedMs, answeredMs, seconds)
     }
 
     @Test
@@ -25,6 +25,15 @@ class CameraClockTest {
             assertTrue("$offset in ${measured.lowMs}..${measured.highMs}", offset >= measured.lowMs && offset < measured.highMs)
             assertTrue(measured.uncertaintyMs <= 75)
         }
+    }
+
+    @Test
+    fun readingsTimedOnThePhonesRunningClockGiveWhatTheCamerasReadAtItsStart() {
+        // The phone has been up for five hours, and has no GPS fix
+        val up = 5 * 3_600_000L
+        val measured = CameraClock.offset((0 until 24).map { reading(up + it * 150L, up + it * 150L + 100, base) })!!
+        assertTrue("$base in ${measured.lowMs}..${measured.highMs}", base >= measured.lowMs && base < measured.highMs)
+        assertTrue(measured.uncertaintyMs <= 75)
     }
 
     @Test
@@ -67,9 +76,24 @@ class CameraClockTest {
     fun stampsAllowForWhenTheClockIsRead() {
         // Video reads the clock about 0.85 s before the first frame, Slow Motion 0.3 s, PRO Video
         // and the rest 0.2 s
-        assertEquals(-740L, CameraClock.stampOffsetMs(110L, captureState = 1))
-        assertEquals(-190L, CameraClock.stampOffsetMs(110L, captureState = 7))
-        assertEquals(-90L, CameraClock.stampOffsetMs(110L, captureState = 17))
-        assertEquals(2910L, CameraClock.stampOffsetMs(3110L, captureState = null))
+        fun stamp(captureState: Int?) = RecordStamps(base, captureState) { error("no time needed") }.of(5_000) - base
+        assertEquals(4_150L, stamp(captureState = 1))
+        assertEquals(4_700L, stamp(captureState = 7))
+        assertEquals(4_800L, stamp(captureState = 17))
+        assertEquals(4_800L, stamp(captureState = null))
+    }
+
+    @Test
+    fun aFirstFixDuringTheRecordingLeavesTheStampsAsTheyAre() {
+        // The phone's own time, 3 s ahead, until a fix 15 s in shows GPS time
+        val timeAt = { moment: Long -> base + moment + if (moment < 15_000) 3_000 else 0 }
+        val moments = (0L..30_000L step 100).toList()
+        val stamps = RecordStamps(base + 110, captureState = 17, timeAt)
+        assertEquals(moments.map { base + 110 - 200 + it }, moments.map(stamps::of))
+
+        // With the camera's clock not read there is only that time to go by
+        val unread = RecordStamps(null, captureState = 17, timeAt)
+        assertEquals(base + 3_000 - 200, unread.of(0))
+        assertEquals(base + 30_000 - 200, unread.of(30_000))
     }
 }

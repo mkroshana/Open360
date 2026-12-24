@@ -2,8 +2,9 @@ package com.open360.core.gps
 
 /**
  * A recording's GPS records on their way to the camera, which keeps every record it gets in the
- * order it gets them: one that is lost or sent twice puts all the GPS after it in the wrong place.
- * So a record stays here until the write it went out in is confirmed by the camera's Bluetooth.
+ * order it gets them: one that is lost leaves a gap in the clip's GPS, and one sent twice is in it
+ * twice. So a record stays here until the write it went out in is confirmed by the camera's
+ * Bluetooth.
  */
 class GpsSendQueue(private val maxWaiting: Int) {
 

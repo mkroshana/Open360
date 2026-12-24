@@ -103,14 +103,14 @@ class PeerMessagesTest {
             camera = camera.copy(
                 wakeUpRegistration = WakeUpRegistration.AUTHORIZED,
                 gpsStreamStartAtMs = 480_000L,
-                cameraClockOffsetMs = 3_150L
+                cameraClockAtBootMs = 1_792_180_003_150L
             )
         )
         val bytes = PeerMessages.encodeSnapshot(withOwn, nowElapsedMs = 500_400L, nowWallMs = 1_761_380_000_300L)
         val read = PeerMessages.decodeSnapshot(bytes, nowElapsedMs = 500_400L, nowWallMs = 1_761_380_000_300L)!!
         assertEquals(WakeUpRegistration.NONE, read.camera.wakeUpRegistration)
         assertNull(read.camera.gpsStreamStartAtMs)
-        assertNull(read.camera.cameraClockOffsetMs)
+        assertNull(read.camera.cameraClockAtBootMs)
     }
 
     @Test
