@@ -2,6 +2,7 @@ package com.open360.core.sensors
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothGatt
 import android.bluetooth.BluetoothGattCallback
@@ -13,7 +14,10 @@ import android.bluetooth.le.ScanCallback
 import android.bluetooth.le.ScanFilter
 import android.bluetooth.le.ScanResult
 import android.bluetooth.le.ScanSettings
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Handler
@@ -28,12 +32,44 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import java.util.UUID
-import java.util.concurrent.ConcurrentHashMap
+import kotlin.concurrent.thread
 
 enum class SensorKind { HEART_RATE, CADENCE, POWER }
 
 /** A sports sensor the app knows: its address, its name and what it measures. */
-data class SensorDevice(val address: String, val name: String, val kinds: Set<SensorKind>)
+data class SensorDevice(
+    val address: String,
+    val name: String,
+    val kinds: Set<SensorKind>,
+    // Whether the address is a random one, as the sensor's advertisement said; null when not known
+    val randomAddress: Boolean? = null
+) {
+    /** As it is saved: address, name and kinds, then the kind of address when that is known. */
+    fun toEntry(): String = listOfNotNull(
+        address,
+        name.replace('|', ' '),
+        kinds.joinToString(",") { it.name },
+        randomAddress?.let { if (it) RANDOM else PUBLIC }
+    ).joinToString("|")
+
+    companion object {
+        private const val RANDOM = "RANDOM"
+        private const val PUBLIC = "PUBLIC"
+
+        fun fromEntry(entry: String): SensorDevice? {
+            val parts = entry.split('|')
+            // Entries saved by earlier versions do not have the kind of address
+            if (parts.size !in 3..4) return null
+            val kinds = parts[2].split(',').mapNotNull { name -> SensorKind.entries.firstOrNull { it.name == name } }.toSet()
+            val random = when (parts.getOrNull(3)) {
+                RANDOM -> true
+                PUBLIC -> false
+                else -> null
+            }
+            return SensorDevice(parts[0], parts[1], kinds, random)
+        }
+    }
+}
 
 /** A saved sensor as it is now: whether it is linked and its latest readings. */
 data class SensorStatus(
@@ -59,6 +95,8 @@ data class SportsSensorsState(
  * Each saved sensor gets its own link, opened with autoConnect so Android links again whenever
  * it is in range and sending. These are separate from the camera's link. [reconnect] tries a
  * direct link instead, which links within seconds when the sensor is sending.
+ *
+ * The links end when Bluetooth goes off and are opened again once it is back on.
  */
 class SportsSensorManager(private val context: Context) {
 
@@ -67,6 +105,10 @@ class SportsSensorManager(private val context: Context) {
         private const val PREFS = "open360_sensors"
         private const val PREF_SAVED = "saved_sensors"
         private const val SCAN_MS = 20_000L
+
+        // Android refuses an app's sixth scan in 30 s. One at most for the saved sensors in that
+        // time leaves four for the camera, which is looked for too each time Bluetooth is back
+        private const val SEARCH_APART_MS = 31_000L
 
         // Readings are kept this long, enough for any recording
         private const val KEEP_READINGS_MS = 4 * 60 * 60 * 1000L
@@ -82,12 +124,30 @@ class SportsSensorManager(private val context: Context) {
     private val _state = MutableStateFlow(SportsSensorsState(saved = loadSaved().map { SensorStatus(it) }))
     val state: StateFlow<SportsSensorsState> = _state.asStateFlow()
 
-    // Opened on the main thread, looked at from Bluetooth callbacks
-    private val links = ConcurrentHashMap<String, Link>()
-    private val lastReadingMs = ConcurrentHashMap<Pair<String, SensorKind>, Long>()
+    // Used on the main thread only, where the links' callbacks and Bluetooth going off are told
+    // too, so a link cannot be put in after it has ended
+    private val links = HashMap<String, Link>()
+    private val lastReadingMs = HashMap<Pair<String, SensorKind>, Long>()
     private var started = false
-    private var scanCallback: ScanCallback? = null
+
+    // What ends the scan that is running, for Add Sensor and for the saved sensors in `search`
+    private var endScan: (() -> Unit)? = null
     private val scanTimeout = Runnable { stopScan() }
+    private val search = SensorSearch(SEARCH_APART_MS)
+    private var endSearch: (() -> Unit)? = null
+    private val searchStart = Runnable { startSearch() }
+    private val searchTimeout = Runnable { stopSearch() }
+
+    // Android does not tell an app that its links end when Bluetooth goes off (seen with the
+    // camera's on 2026-12-24)
+    private val bluetoothReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            when (intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, BluetoothAdapter.ERROR)) {
+                BluetoothAdapter.STATE_TURNING_OFF, BluetoothAdapter.STATE_OFF -> endLinks()
+                BluetoothAdapter.STATE_ON -> start()
+            }
+        }
+    }
 
     // Readings by kind, in time order; guarded by `log`
     private val log = mapOf(
@@ -101,17 +161,39 @@ class SportsSensorManager(private val context: Context) {
      * permission has been given: sensors already being linked to are left as they are.
      */
     fun start() {
-        started = true
+        if (!started) {
+            started = true
+            // Only Android itself can send it; exported, as its Bluetooth may be the one that does
+            ContextCompat.registerReceiver(
+                context,
+                bluetoothReceiver,
+                IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED),
+                ContextCompat.RECEIVER_EXPORTED
+            )
+        }
         _state.value.saved.forEach { connect(it.device) }
     }
 
     fun stop() {
+        if (started) context.unregisterReceiver(bluetoothReceiver)
         started = false
-        stopScan()
+        endLinks()
         handler.removeCallbacksAndMessages(null)
-        links.values.forEach { it.close() }
+    }
+
+    /**
+     * Ends all links and scans. Android is told from a thread of its own, as a Bluetooth that is
+     * going away can hold up whoever tells it.
+     */
+    private fun endLinks() {
+        val ends = links.values.map { it::close } + listOfNotNull(endScan, endSearch)
+        thread { ends.forEach { it() } }
         links.clear()
         lastReadingMs.clear()
+        endScan = null
+        endSearch = null
+        stopScan()
+        stopSearch()
         _state.update { s ->
             s.copy(
                 saved = s.saved.map {
@@ -136,15 +218,14 @@ class SportsSensorManager(private val context: Context) {
     /** Looks for sensors advertising any of the three services, for [SCAN_MS]. */
     @SuppressLint("MissingPermission")
     fun startScan() {
-        if (!canUseBluetooth() || scanCallback != null) return
-        val scanner = bluetoothManager?.adapter?.bluetoothLeScanner ?: return
-        val callback = object : ScanCallback() {
+        if (endScan != null) return
+        endScan = scan(ScanSettings.SCAN_MODE_LOW_LATENCY, object : ScanCallback() {
             override fun onScanResult(callbackType: Int, result: ScanResult) {
                 val uuids = result.scanRecord?.serviceUuids?.map { it.uuid }.orEmpty()
                 val kinds = kindsOf(uuids)
                 if (kinds.isEmpty()) return
                 val name = result.scanRecord?.deviceName ?: result.device.name ?: result.device.address
-                val device = SensorDevice(result.device.address, name, kinds)
+                val device = SensorDevice(result.device.address, name, kinds, hasRandomAddress(result.device))
                 _state.update { s ->
                     val existing = s.found.firstOrNull { it.address == device.address }
                     if (existing == null) {
@@ -163,30 +244,42 @@ class SportsSensorManager(private val context: Context) {
                 Log.w(TAG, "Sensor scan failed: $errorCode")
                 stopScan()
             }
-        }
-        val filters = listOf(SensorProfiles.HEART_RATE_SERVICE, SensorProfiles.CSC_SERVICE, SensorProfiles.CYCLING_POWER_SERVICE)
-            .map { ScanFilter.Builder().setServiceUuid(ParcelUuid(it)).build() }
-        val settings = ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build()
-        try {
-            scanner.startScan(filters, settings, callback)
-            scanCallback = callback
-            _state.update { it.copy(scanning = true, found = emptyList()) }
-            handler.postDelayed(scanTimeout, SCAN_MS)
-            Log.i(TAG, "Looking for sports sensors")
-        } catch (e: Exception) {
-            Log.w(TAG, "Could not start the sensor scan", e)
-        }
+        }) ?: return
+        _state.update { it.copy(scanning = true, found = emptyList()) }
+        handler.postDelayed(scanTimeout, SCAN_MS)
+        Log.i(TAG, "Looking for sports sensors")
     }
 
-    @SuppressLint("MissingPermission")
     fun stopScan() {
-        val callback = scanCallback ?: return
-        scanCallback = null
         handler.removeCallbacks(scanTimeout)
-        try {
-            bluetoothManager?.adapter?.bluetoothLeScanner?.stopScan(callback)
-        } catch (_: Exception) {}
+        endScan?.invoke()
+        endScan = null
         _state.update { it.copy(scanning = false) }
+    }
+
+    /**
+     * Starts a scan for sensors and gives what ends it, or null when it could not be started. It is
+     * filtered, as Android stops a scan that is not while the screen is off.
+     */
+    @SuppressLint("MissingPermission")
+    private fun scan(mode: Int, callback: ScanCallback): (() -> Unit)? {
+        if (!canUseBluetooth() || !isBluetoothOn()) return null
+        val scanner = bluetoothManager?.adapter?.bluetoothLeScanner ?: return null
+        val filters = listOf(SensorProfiles.HEART_RATE_SERVICE, SensorProfiles.CSC_SERVICE, SensorProfiles.CYCLING_POWER_SERVICE)
+            .map { ScanFilter.Builder().setServiceUuid(ParcelUuid(it)).build() }
+        val settings = ScanSettings.Builder().setScanMode(mode).build()
+        try {
+            scanner.startScan(filters, settings, callback)
+        } catch (e: Exception) {
+            Log.w(TAG, "Could not start the sensor scan", e)
+            return null
+        }
+        // With the same scanner, as Android may give none any more while Bluetooth is going off
+        return {
+            try {
+                scanner.stopScan(callback)
+            } catch (_: Exception) {}
+        }
     }
 
     /** Saves [device] and links to it. */
@@ -203,13 +296,14 @@ class SportsSensorManager(private val context: Context) {
      */
     fun reconnect(address: String) {
         val device = _state.value.saved.firstOrNull { it.device.address == address }?.device ?: return
-        started = true
+        if (!started) start()
         links.remove(address)?.close()
         setConnected(address, false)
         if (connect(device, direct = true)) setReconnecting(address, true)
     }
 
     fun remove(address: String) {
+        stopLookingFor(address)
         links.remove(address)?.close()
         _state.update { s -> s.copy(saved = s.saved.filterNot { it.device.address == address }) }
         save()
@@ -233,17 +327,115 @@ class SportsSensorManager(private val context: Context) {
         return needed.all { ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED }
     }
 
-    /** Opens a link to [device] unless one is open already; true if it opened one. */
+    // Android's own Bluetooth scanning can leave parts of Bluetooth working while it is off
+    private fun isBluetoothOn() = bluetoothManager?.adapter?.isEnabled == true
+
+    /**
+     * Opens a link to [device] unless one is open already; true if it opened one. A sensor Android
+     * no longer knows is linked to by the kind of address it was seen to have, and looked for as
+     * well when that is not known either ([SensorSearch]).
+     */
     @SuppressLint("MissingPermission")
     private fun connect(device: SensorDevice, direct: Boolean = false): Boolean {
+        val adapter = bluetoothManager?.adapter ?: return false
         if (!canUseBluetooth() || links.containsKey(device.address)) return false
         val remote = try {
-            bluetoothManager?.adapter?.getRemoteDevice(device.address)
+            adapter.getRemoteDevice(device.address)
         } catch (e: IllegalArgumentException) {
-            null
-        } ?: return false
-        links[device.address] = Link(device, remote, direct)
+            return false
+        }
+        if (remote.type != BluetoothDevice.DEVICE_TYPE_UNKNOWN) return open(device, remote, direct)
+        if (device.randomAddress == true && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            return open(device, adapter.getRemoteLeDevice(device.address, BluetoothDevice.ADDRESS_TYPE_RANDOM), direct)
+        }
+        if (!open(device, remote, direct)) return false
+        if (device.randomAddress == null) lookFor(device.address)
         return true
+    }
+
+    /** Opens a link to [device] at [remote]; false when it cannot be, as while Bluetooth is off, and then none is kept. */
+    private fun open(device: SensorDevice, remote: BluetoothDevice, direct: Boolean): Boolean {
+        if (!isBluetoothOn()) return false
+        val link = Link(device, remote, direct)
+        if (!link.isOpen) return false
+        links[device.address] = link
+        return true
+    }
+
+    private fun lookFor(address: String) {
+        search.add(address)
+        handler.removeCallbacks(searchStart)
+        handler.removeCallbacks(searchTimeout)
+        if (endSearch != null) {
+            handler.postDelayed(searchTimeout, SCAN_MS)
+        } else {
+            handler.postDelayed(searchStart, search.waitMs(SystemClock.elapsedRealtime()))
+        }
+    }
+
+    /**
+     * Looks for the sensors in [search] until none is left, for [SCAN_MS] at most, as a sensor can
+     * be out of range for hours. It listens only part of the time, so as not to be in the way of
+     * the camera's link, which may be coming up at the same moment.
+     */
+    private fun startSearch() {
+        endSearch = scan(ScanSettings.SCAN_MODE_BALANCED, object : ScanCallback() {
+            override fun onScanResult(callbackType: Int, result: ScanResult) {
+                onSeen(result.device)
+            }
+
+            override fun onScanFailed(errorCode: Int) {
+                Log.w(TAG, "Search for the saved sensors failed: $errorCode")
+                stopSearch()
+            }
+        }) ?: return stopSearch()
+        search.onStart(SystemClock.elapsedRealtime())
+        handler.postDelayed(searchTimeout, SCAN_MS)
+        Log.i(TAG, "Looking for the saved sensors")
+    }
+
+    private fun stopSearch() {
+        search.clear()
+        handler.removeCallbacks(searchStart)
+        handler.removeCallbacks(searchTimeout)
+        endSearch?.invoke()
+        endSearch = null
+    }
+
+    private fun stopLookingFor(address: String) {
+        search.drop(address)
+        if (search.isOver) stopSearch()
+    }
+
+    /**
+     * A sensor being looked for is there. Its link is opened again, as Android goes by the kind of
+     * address it took the sensor to have when the link was opened, and directly, as it is sending now.
+     */
+    private fun onSeen(remote: BluetoothDevice) {
+        val address = remote.address
+        if (address !in search) return
+        stopLookingFor(address)
+        hasRandomAddress(remote)?.let { random ->
+            _state.update { s ->
+                s.copy(saved = s.saved.map {
+                    if (it.device.address == address) it.copy(device = it.device.copy(randomAddress = random)) else it
+                })
+            }
+            save()
+        }
+        val device = _state.value.saved.firstOrNull { it.device.address == address }?.device ?: return
+        links.remove(address)?.close()
+        if (!open(device, remote, direct = true)) setReconnecting(address, false)
+    }
+
+    /** Whether a sensor seen in a scan has a random address; null when Android does not say, as before Android 15. */
+    private fun hasRandomAddress(seen: BluetoothDevice): Boolean? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM) return null
+        return when (seen.addressType) {
+            BluetoothDevice.ADDRESS_TYPE_RANDOM -> true
+            BluetoothDevice.ADDRESS_TYPE_PUBLIC -> false
+            else -> null
+        }
     }
 
     /**
@@ -313,17 +505,10 @@ class SportsSensorManager(private val context: Context) {
     }
 
     private fun loadSaved(): List<SensorDevice> =
-        prefs.getStringSet(PREF_SAVED, emptySet()).orEmpty().mapNotNull { entry ->
-            val parts = entry.split('|')
-            if (parts.size != 3) return@mapNotNull null
-            val kinds = parts[2].split(',').mapNotNull { name -> SensorKind.entries.firstOrNull { it.name == name } }.toSet()
-            SensorDevice(parts[0], parts[1], kinds)
-        }.sortedBy { it.name }
+        prefs.getStringSet(PREF_SAVED, emptySet()).orEmpty().mapNotNull { SensorDevice.fromEntry(it) }.sortedBy { it.name }
 
     private fun save() {
-        val entries = _state.value.saved.map { s ->
-            "${s.device.address}|${s.device.name.replace('|', ' ')}|${s.device.kinds.joinToString(",") { it.name }}"
-        }.toSet()
+        val entries = _state.value.saved.map { it.device.toEntry() }.toSet()
         prefs.edit { putStringSet(PREF_SAVED, entries) }
     }
 
@@ -337,7 +522,11 @@ class SportsSensorManager(private val context: Context) {
         private val remote: BluetoothDevice,
         private val direct: Boolean
     ) : BluetoothGattCallback() {
-        private val gatt: BluetoothGatt? = remote.connectGatt(context, !direct, this, BluetoothDevice.TRANSPORT_LE)
+        // Null when Android's side of it is not there, as while Bluetooth is off
+        private val gatt: BluetoothGatt? = remote.connectGatt(
+            context, !direct, this, BluetoothDevice.TRANSPORT_LE, BluetoothDevice.PHY_LE_1M_MASK, handler
+        )
+        val isOpen: Boolean get() = gatt != null
         private val pendingSubscriptions = ArrayDeque<BluetoothGattCharacteristic>()
         private val cadence = CadenceCalculator()
         @Volatile private var heardFrom = false
@@ -360,6 +549,7 @@ class SportsSensorManager(private val context: Context) {
             }
             if (newState == BluetoothProfile.STATE_CONNECTED) {
                 Log.i(TAG, "${device.name} linked")
+                stopLookingFor(device.address)
                 setConnected(device.address, true)
                 setReconnecting(device.address, false)
                 gatt.discoverServices()
@@ -370,8 +560,8 @@ class SportsSensorManager(private val context: Context) {
                 if (!started) return
                 if (direct) {
                     // A direct link that failed or ended goes back to waiting in the background
-                    close()
-                    links[device.address] = Link(device, remote, direct = false)
+                    links.remove(device.address)?.close()
+                    open(device, remote, direct = false)
                 } else {
                     // With autoConnect the link is opened again when the sensor is back
                     gatt.connect()
