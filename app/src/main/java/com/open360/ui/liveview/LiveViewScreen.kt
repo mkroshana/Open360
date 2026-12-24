@@ -79,6 +79,7 @@ fun LiveViewScreen(
     cameraViewModel: CameraViewModel,
     liveViewViewModel: LiveViewViewModel,
     modifier: Modifier = Modifier,
+    isFullscreen: Boolean = false,
     directState: DirectConnectionState = DirectConnectionState(),
     aids: PreviewAidsUi = PreviewAidsUi(),
     onToggleGrid: () -> Unit = {},
@@ -118,6 +119,7 @@ fun LiveViewScreen(
         ) {
             LiveViewViewport(
                 liveState = liveState,
+                isFullscreen = isFullscreen,
                 isCameraReady = isCameraReady,
                 reducedMotion = reducedMotion,
                 onStart = { liveViewViewModel.startLiveView() },
@@ -178,6 +180,7 @@ fun LiveViewScreen(
         ) {
             LiveViewViewport(
                 liveState = liveState,
+                isFullscreen = isFullscreen,
                 isCameraReady = isCameraReady,
                 reducedMotion = reducedMotion,
                 onStart = { liveViewViewModel.startLiveView() },
@@ -310,6 +313,7 @@ private fun LiveViewStreamActions(
 @Composable
 private fun LiveViewViewport(
     liveState: LiveViewUiState,
+    isFullscreen: Boolean,
     isCameraReady: Boolean,
     reducedMotion: Boolean,
     onStart: () -> Unit,
@@ -444,7 +448,7 @@ private fun LiveViewViewport(
                                 ),
                             contentAlignment = Alignment.Center
                         ) {
-                            if (!liveState.isFullscreen) {
+                            if (!isFullscreen) {
                                 LiveVideoSurface(
                                     videoWidth = liveState.videoWidth,
                                     videoHeight = liveState.videoHeight,

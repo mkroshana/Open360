@@ -161,7 +161,7 @@ internal fun applyLiveVideoTransform(
     textureView.setTransform(matrix)
 }
 
-private tailrec fun Context.findActivity(): Activity? = when (this) {
+internal tailrec fun Context.findActivity(): Activity? = when (this) {
     is Activity -> this
     is ContextWrapper -> baseContext.findActivity()
     else -> null
@@ -314,7 +314,8 @@ fun LiveViewFullscreenDialog(
     canSelectResolution: Boolean = state.supportsResolutionSelection && !state.resolutionLockedByCamera,
     aids: PreviewAidsUi = PreviewAidsUi(),
     onToggleGrid: () -> Unit = {},
-    onZoom: (Int) -> Unit = {}
+    onZoom: (Int) -> Unit = {},
+    followsPhone: Boolean = false
 ) {
     val context = LocalContext.current
     val activity = remember(context) { context.findActivity() }
@@ -334,6 +335,8 @@ fun LiveViewFullscreenDialog(
     val aspect = (effWidth.toFloat() / effHeight.coerceAtLeast(1).toFloat())
         .coerceIn(0.4f, 2.5f)
     val isPortraitStream = effHeight > effWidth
+    // Touch lock: the HUD is gone, taps and Back do nothing, and only the unlock pill answers
+    var locked by rememberSaveable { mutableStateOf(false) }
 
     DisposableEffect(activity) {
         val previousOrientation = activity?.requestedOrientation ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
@@ -341,17 +344,17 @@ fun LiveViewFullscreenDialog(
             activity?.requestedOrientation = previousOrientation
         }
     }
-    LaunchedEffect(activity, isPortraitStream) {
-        activity?.requestedOrientation = if (isPortraitStream) {
-            ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
-        } else {
-            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+    // Opened by turning the phone, it lets the screen go on following the phone, so that turning it
+    // back closes it. With touch locked the screen stays on its side, or a turn would end the lock
+    LaunchedEffect(activity, isPortraitStream, followsPhone, locked) {
+        activity?.requestedOrientation = when {
+            followsPhone && !locked -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            isPortraitStream && !followsPhone -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+            else -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         }
     }
 
     var hudUserVisible by remember { mutableStateOf(true) }
-    // Touch lock: the HUD is gone, taps and Back do nothing, and only the unlock pill answers
-    var locked by rememberSaveable { mutableStateOf(false) }
     val haptic = LocalHapticFeedback.current
     val showHud = !locked &&
         (hudUserVisible || !state.hasFirstFrame || state.status == LiveViewStatus.ERROR || isRecording)

@@ -73,11 +73,13 @@ import com.open360.ui.footage.CameraPresence
 import com.open360.ui.footage.FootageScreen
 import com.open360.ui.footage.FootageViewModel
 import com.open360.ui.liveview.LiveViewFullscreenDialog
+import com.open360.ui.liveview.LiveViewPlace
 import com.open360.ui.liveview.LiveViewScreen
 import com.open360.ui.liveview.LiveViewStatus
 import com.open360.ui.liveview.LiveViewViewModel
 import com.open360.ui.liveview.PreviewAidPreferences
 import com.open360.ui.liveview.PreviewAidsUi
+import com.open360.ui.liveview.rememberLiveViewTurning
 import com.open360.ui.liveview.selfTimerApplies
 import com.open360.ui.permissions.PermissionDisclosureDialog
 import com.open360.ui.settings.AddSensorDialog
@@ -363,6 +365,12 @@ fun Open360App(
         aidPreferences.gridEnabled = gridOn
     }
 
+    val liveViewTurning = rememberLiveViewTurning(
+        liveView = liveViewState,
+        tabShown = currentTab == MainNavTab.LIVE_VIEW,
+        covered = shootingSheetShown || connectionSheetOpen || uiState.wakeUpSetupOpen || showPermissionDisclosure
+    )
+
     val handleModeSelected: (CaptureMode) -> Unit = { mode ->
         cameraViewModel.setMode(mode)
         if (useDirectControl) {
@@ -638,6 +646,7 @@ fun Open360App(
                         LiveViewScreen(
                             cameraViewModel = cameraViewModel,
                             liveViewViewModel = liveViewViewModel,
+                            isFullscreen = liveViewTurning.place.isFullscreen,
                             directState = directState,
                             aids = previewAids,
                             onToggleGrid = toggleGrid,
@@ -753,7 +762,7 @@ fun Open360App(
         )
     }
 
-    if (liveViewState.isFullscreen) {
+    if (liveViewTurning.place.isFullscreen) {
         val context = LocalContext.current
         LiveViewFullscreenDialog(
             title = deviceTitle,
@@ -773,19 +782,26 @@ fun Open360App(
             cameraMode = effectiveCameraMode,
             onCameraModeSelected = handleCameraModeSelected,
             canSelectMode = !effectiveRecording && !effectiveIsStarting && !effectiveIsStopping && !effectiveIsTakingPhoto,
-            onStop = { liveViewViewModel.stopLiveView() },
+            onStop = {
+                liveViewTurning.onLeft()
+                liveViewViewModel.stopLiveView()
+            },
             onSelectResolution = { liveViewViewModel.selectResolution(it) },
             onRetry = { liveViewViewModel.startLiveView() },
             onOpenWifiSettings = { liveViewViewModel.openWifiSettings(context) },
             onShutterClick = handleTimedShutterClick,
             onSurfaceAvailable = { liveViewViewModel.attachSurface(it) },
             onSurfaceDestroyed = { liveViewViewModel.detachSurface(it) },
-            onDismiss = { liveViewViewModel.closeFullscreen() },
+            onDismiss = {
+                liveViewTurning.onLeft()
+                liveViewViewModel.closeFullscreen()
+            },
             canSelectResolution = (resolvedModel?.supportsVariableLivePreviewResolution
                 ?: liveViewState.supportsResolutionSelection) && !liveViewState.resolutionLockedByCamera,
             aids = previewAids,
             onToggleGrid = toggleGrid,
-            onZoom = zoomController::choose
+            onZoom = zoomController::choose,
+            followsPhone = liveViewTurning.place == LiveViewPlace.SIDEWAYS_FULLSCREEN
         )
     }
 

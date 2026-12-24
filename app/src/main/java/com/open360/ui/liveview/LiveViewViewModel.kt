@@ -59,6 +59,7 @@ enum class LiveViewStatus {
 
 data class LiveViewUiState(
     val status: LiveViewStatus = LiveViewStatus.IDLE,
+    /** Opened with the full-screen button; a phone on its side shows full screen without it. */
     val isFullscreen: Boolean = false,
     val resolution: PreviewResolution = PreviewResolution.RES_640_480_P30,
     val supportsResolutionSelection: Boolean = true,
