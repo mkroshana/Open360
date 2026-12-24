@@ -31,13 +31,12 @@ import androidx.compose.material.icons.filled.Terrain
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -245,7 +244,6 @@ fun FootagePlayerDialog(
     }
 }
 
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun VideoPlayer(uriString: String) {
     val context = LocalContext.current
@@ -315,9 +313,13 @@ private fun VideoPlayer(uriString: String) {
         )
 
         if (isBuffering && playerError == null) {
-            LoadingIndicator(
-                modifier = Modifier.size(48.dp),
-                color = Color.White
+            // A ring around the player's play button, which stands in the same place: a filled shape
+            // would hide whether a tap plays or pauses. The dark track keeps it in sight over bright footage.
+            CircularProgressIndicator(
+                modifier = Modifier.size(60.dp),
+                color = Color.White,
+                strokeWidth = 4.dp,
+                trackColor = Color.Black.copy(alpha = 0.5f)
             )
         }
 
