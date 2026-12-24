@@ -10,6 +10,7 @@ import android.net.Network
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.os.SystemClock
 import android.provider.MediaStore
 import android.util.Log
 import android.util.LruCache
@@ -48,10 +49,17 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 /** A camera file's exact size and the details in its metadata record, each null when not given. */
 data class CameraFileInfo(val sizeBytes: Long?, val details: CameraFileDetails?)
+
+/** A GPX file on the phone. Written again, it has another size or date. */
+private data class GpxFile(val uri: Uri, val sizeBytes: Long, val modifiedAt: Long)
+
+/** What the app's folders on the phone hold: the clips and photos, and the GPX and FIT files by name without the extension. */
+private class PhoneFiles(val media: List<CameraMediaFile>, val gpx: Map<String, GpxFile>, val fit: Map<String, Uri>)
 
 class FootageRepository(
     private val context: Context,
@@ -77,6 +85,12 @@ class FootageRepository(
     private val thumbnailFetches = Semaphore(THUMBNAIL_FETCHES)
     private val cameraLink = Mutex()
 
+    // The phone's GPX files as last looked for, and the figures of those read so far, one at a time
+    @Volatile
+    private var gpxFiles: Map<String, GpxFile> = emptyMap()
+    private val gpxSummaries = ConcurrentHashMap<GpxFile, GpxTrackSummary>()
+    private val gpxReading = Mutex()
+
     /** Waits until Live View is not running and has closed its link to port 6666. */
     @Volatile
     var awaitFilePort: suspend () -> Unit = {}
@@ -92,7 +106,8 @@ class FootageRepository(
 
     /**
      * Lists camera files available over Wi-Fi, enriched with whether each file is already
-     * downloaded locally and if a companion GPX track exists.
+     * downloaded locally and if a companion GPX track exists. A track not read before has no
+     * figures yet: reading a phone's many can take seconds, so they are left to [gpxSummary].
      */
     suspend fun fetchCameraFiles(
         hostIp: String = CameraWifiConnector.DEFAULT_CAMERA_IP,
@@ -105,35 +120,33 @@ class FootageRepository(
             Log.e(TAG, "Could not list the camera's files", e)
             return@withContext Result.failure(e)
         }
-        val localFiles = getLocalFiles()
-        val localMap = localFiles.associateBy { it.baseNameWithoutExtension }
+        val phone = findPhoneFiles()
+        val localMap = phone.media.associateBy { it.baseNameWithoutExtension }
 
         val enriched = remoteList.map { remote ->
             val base = remote.baseNameWithoutExtension
             val match = localMap[base]
-            if (match != null) {
-                remote.copy(
-                    isImported = true,
-                    localPath = match.localPath,
-                    contentUri = match.contentUri,
-                    hasCompanionGpx = match.hasCompanionGpx,
-                    gpxSummary = match.gpxSummary,
-                    companionGpxUri = match.companionGpxUri,
-                    companionFitUri = match.companionFitUri
-                )
-            } else {
-                val gpxUri = findLocalCompanionUri(base, ".gpx")
-                val fitUri = findLocalCompanionUri(base, ".fit")
-                val gpx = gpxUri?.let { readGpxSummary(it) }
-                remote.copy(
-                    hasCompanionGpx = gpxUri != null,
-                    gpxSummary = gpx,
-                    companionGpxUri = gpxUri?.toString(),
-                    companionFitUri = fitUri?.toString()
-                )
-            }
+            val gpx = phone.gpx[base]
+            remote.copy(
+                isImported = match != null,
+                localPath = match?.localPath,
+                contentUri = match?.contentUri,
+                hasCompanionGpx = gpx != null,
+                gpxSummary = gpx?.let { gpxSummaries[it] },
+                companionGpxUri = gpx?.uri?.toString(),
+                companionFitUri = phone.fit[base]?.toString()
+            )
         }
         Result.success(enriched)
+    }
+
+    /** The figures of the GPX track the phone has for [file], read when they have not been before. */
+    suspend fun gpxSummary(file: CameraMediaFile): GpxTrackSummary? =
+        gpxFiles[file.baseNameWithoutExtension]?.let { summaryOf(it) }
+
+    private suspend fun summaryOf(gpx: GpxFile): GpxTrackSummary? = gpxReading.withLock {
+        // Kept even when nobody waits for it any more
+        gpxSummaries[gpx] ?: withContext(Dispatchers.IO) { readGpxSummary(gpx.uri)?.also { gpxSummaries[gpx] = it } }
     }
 
     /**
@@ -375,8 +388,24 @@ class FootageRepository(
      * directories) for downloaded videos, photos, and their companion GPX and FIT files.
      */
     suspend fun getLocalFiles(): List<CameraMediaFile> = withContext(Dispatchers.IO) {
+        val phone = findPhoneFiles()
+        phone.media.map { media ->
+            val base = media.baseNameWithoutExtension
+            val gpx = phone.gpx[base]
+            media.copy(
+                hasCompanionGpx = gpx != null,
+                gpxSummary = gpx?.let { summaryOf(it) },
+                companionGpxUri = gpx?.uri?.toString(),
+                companionFitUri = phone.fit[base]?.toString()
+            )
+        }
+    }
+
+    /** Looks through the app's folders on the phone, reading none of the files. */
+    private fun findPhoneFiles(): PhoneFiles {
+        val startedAt = SystemClock.elapsedRealtime()
         val files = mutableListOf<CameraMediaFile>()
-        val gpxMap = mutableMapOf<String, Uri>()
+        val gpxMap = mutableMapOf<String, GpxFile>()
         val fitMap = mutableMapOf<String, Uri>()
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -410,7 +439,7 @@ class FootageRepository(
                         val uri = ContentUris.withAppendedId(MediaStore.Downloads.EXTERNAL_CONTENT_URI, id)
 
                         if (name.endsWith(".gpx", ignoreCase = true)) {
-                            gpxMap[name.substringBeforeLast(".")] = uri
+                            gpxMap[name.substringBeforeLast(".")] = GpxFile(uri, size, dateSec)
                         } else if (name.endsWith(".fit", ignoreCase = true)) {
                             fitMap[name.substringBeforeLast(".")] = uri
                         } else if (isMediaFile(name)) {
@@ -446,7 +475,7 @@ class FootageRepository(
                     if (name.endsWith(".gpx", ignoreCase = true)) {
                         val base = name.substringBeforeLast(".")
                         if (!gpxMap.containsKey(base)) {
-                            gpxMap[base] = Uri.fromFile(file)
+                            gpxMap[base] = GpxFile(Uri.fromFile(file), file.length(), file.lastModified())
                         }
                     } else if (name.endsWith(".fit", ignoreCase = true)) {
                         val base = name.substringBeforeLast(".")
@@ -474,19 +503,9 @@ class FootageRepository(
             }
         }
 
-        // Associate GPX summaries and companion URIs
-        files.map { media ->
-            val base = media.baseNameWithoutExtension
-            val gpxUri = gpxMap[base]
-            val fitUri = fitMap[base]
-            val summary = gpxUri?.let { readGpxSummary(it) }
-            media.copy(
-                hasCompanionGpx = gpxUri != null,
-                gpxSummary = summary,
-                companionGpxUri = gpxUri?.toString(),
-                companionFitUri = fitUri?.toString()
-            )
-        }
+        gpxFiles = gpxMap
+        Log.i(TAG, "Found ${files.size} clips and photos and ${gpxMap.size} tracks on the phone in ${SystemClock.elapsedRealtime() - startedAt} ms")
+        return PhoneFiles(files, gpxMap, fitMap)
     }
 
     /**

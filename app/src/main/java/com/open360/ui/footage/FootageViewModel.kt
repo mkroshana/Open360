@@ -106,6 +106,7 @@ class FootageViewModel(application: Application) : AndroidViewModel(application)
     private val downloadQueue = ArrayDeque<CameraMediaFile>()
     private var queueRunner: Job? = null
     private var detailsJob: Job? = null
+    private var gpxSummariesJob: Job? = null
 
     init {
         loadDownloadedFiles()
@@ -323,8 +324,23 @@ class FootageViewModel(application: Application) : AndroidViewModel(application)
                     listProblem = null
                 )
             }
+            gpxSummariesJob?.cancel()
+            gpxSummariesJob = viewModelScope.launch { files.forEach { addGpxSummary(it) } }
         } else {
             showListProblem("Could not reach camera on ${target.host}. Connect Wi-Fi or adjust Connection Methods.")
+        }
+    }
+
+    // The listed file's track has no figures until it has been read, which takes a while for many
+    private suspend fun addGpxSummary(file: CameraMediaFile) {
+        if (!file.hasCompanionGpx || file.gpxSummary != null) return
+        val summary = repository.gpxSummary(file) ?: return
+        fun CameraMediaFile.withSummary() = if (fileUrl == file.fileUrl) copy(gpxSummary = summary) else this
+        _uiState.update { state ->
+            state.copy(
+                cameraFiles = state.cameraFiles.map { it.withSummary() },
+                activePlayerFile = state.activePlayerFile?.withSummary()
+            )
         }
     }
 
@@ -604,6 +620,7 @@ class FootageViewModel(application: Application) : AndroidViewModel(application)
 
     fun playFile(file: CameraMediaFile) {
         _uiState.update { it.copy(activePlayerFile = file) }
+        viewModelScope.launch { addGpxSummary(file) }
     }
 
     fun closePlayer() {
