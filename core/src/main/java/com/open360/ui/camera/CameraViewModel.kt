@@ -162,6 +162,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         private const val RESUME_WAIT_FOR_RECORDING_MS = 5000L
 
         private const val SERVICE_TEXT_OWN_LINK = "GPS is sent to the camera while recording"
+        private const val SERVICE_TEXT_NO_BLUETOOTH = "Bluetooth is off. Turn it on to link again."
         // How far the notification's count of a recording may be from the app's before it is set again
         private const val NOTIFICATION_TIME_SLACK_MS = 2000L
         // How long after this app lets go of the link its ending counts as the app's own doing
@@ -1078,7 +1079,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
      * Runs the foreground service for as long as the camera is connected, so that with the
      * display off GPS fixes keep arriving and the link stays up. That covers recordings started
      * on the camera too. Android only lets it start while the app is on screen, so it is kept
-     * while the link is being opened again by itself, which may happen with the phone locked.
+     * while the link is being opened again by itself, or is to be once Bluetooth is back on, which
+     * may happen with the phone locked.
      * It runs too while the camera is linked through the other device, so this app stays up to
      * show it, which on the watch keeps the remote on its face, and can take the link over, and
      * while the link is being moved, which leaves neither device linked for a moment.
@@ -1087,8 +1089,12 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         val state = _uiState.value
         val wanted = state.keepGpsActiveInBackground &&
             (state.bleState.connectionStatus == BleConnectionStatus.CONNECTED || state.bleState.isReconnecting ||
-                linkedThrough || movingLink || isTakingLink())
-        val text = if (linkedThrough) "Controlled through Open360 on your $peerName" else SERVICE_TEXT_OWN_LINK
+                state.bleState.isWaitingForBluetooth || linkedThrough || movingLink || isTakingLink())
+        val text = when {
+            linkedThrough -> "Controlled through Open360 on your $peerName"
+            state.bleState.isWaitingForBluetooth -> SERVICE_TEXT_NO_BLUETOOTH
+            else -> SERVICE_TEXT_OWN_LINK
+        }
         if (wanted == backgroundServiceRunning) {
             if (wanted && text != serviceText && !showsCameraInNotification) {
                 try {
@@ -1161,6 +1167,11 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     private fun raiseAlerts(ble: BleCameraState) {
         val expected = movingLink || SystemClock.elapsedRealtime() < lettingGoUntilMs
         val raised = alertTracker.update(ble, linkLossExpected = expected)
+        // A link lost with Bluetooth comes back by itself after its alert, which is then over
+        if (CameraAlert.LINK_LOST in alertsShown && ble.connectionStatus == BleConnectionStatus.CONNECTED && ble.isCameraAwake) {
+            alertsShown -= CameraAlert.LINK_LOST
+            CameraAlertNotifications.cancel(getApplication(), CameraAlert.LINK_LOST)
+        }
         if (!showsCameraInNotification || appVisible) return
         for (message in raised) {
             if (!alertsShown.add(message.alert)) continue
@@ -1421,7 +1432,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         trackRecorder.stop(SystemClock.elapsedRealtime())
         sportsSensors.stop()
         gattServer.stopServer()
-        bleManager.disconnect()
+        bleManager.close()
         // The other app stops showing this one's link straight away, rather than once it goes quiet
         sendSnapshot(ownSnapshot())
         peerLink.stop()

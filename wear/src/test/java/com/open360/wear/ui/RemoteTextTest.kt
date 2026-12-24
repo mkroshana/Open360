@@ -26,6 +26,15 @@ class RemoteTextTest {
     }
 
     @Test
+    fun whileBluetoothIsOffTheStatusAndTheHintSaySo() {
+        val waiting = BleCameraState(isReconnecting = true, isWaitingForBluetooth = true)
+        for (state in listOf(waiting, waiting.copy(isReconnecting = false))) {
+            assertEquals("Bluetooth Is Off", RemoteText.status(state, false, 0))
+            assertEquals("Turn it on to link again", RemoteText.hint(state, hasWakeUpId = true, isLookingForCamera = state.isReconnecting))
+        }
+    }
+
+    @Test
     fun ambientStatusCountsWholeMinutes() {
         assertEquals("Recording, Under 1 min", RemoteText.ambientStatus(cameraOn, true, 59))
         assertEquals("Recording, 3 min", RemoteText.ambientStatus(cameraOn, true, 3 * 60 + 59))

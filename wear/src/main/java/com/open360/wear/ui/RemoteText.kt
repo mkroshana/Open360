@@ -24,6 +24,7 @@ object RemoteText {
             linked && !ble.isCameraAwake && ble.isWaking -> "Waking Up..."
             linked && !ble.isCameraAwake -> "Camera Is Off"
             linked -> "Ready"
+            ble.isWaitingForBluetooth -> "Bluetooth Is Off"
             ble.isReconnecting || ble.isWaking -> "Connecting..."
             ble.connectionStatus == BleConnectionStatus.SCANNING -> "Searching..."
             ble.connectionStatus == BleConnectionStatus.CONNECTING -> "Connecting..."
@@ -104,6 +105,7 @@ object RemoteText {
             linked && ble.isCameraAwake -> null
             throughPhone -> "Through your phone"
             linked && ble.isWaking -> "Takes a few seconds"
+            ble.isWaitingForBluetooth -> "Turn it on to link again"
             isLookingForCamera -> "Keep the camera nearby"
             linked -> "Or switch it on with its button"
             // Connect switches it on as well; Settings, Wake Up explains that

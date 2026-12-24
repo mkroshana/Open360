@@ -25,6 +25,13 @@ class CameraButtonTest {
     }
 
     @Test
+    fun aLinkToBeOpenedAgainOnceBluetoothIsBackCanBeStopped() {
+        val waiting = BleCameraState(isReconnecting = true, isWaitingForBluetooth = true)
+        assertEquals(CameraButton.STOP, CameraButton.of(waiting, isConnected = false))
+        assertEquals(CameraButton.STOP, CameraButton.of(waiting.copy(isReconnecting = false), isConnected = false))
+    }
+
+    @Test
     fun aCameraThatIsOffIsWokenAndCanBeStoppedWhileItSwitchesOn() {
         assertEquals(CameraButton.WAKE_UP, CameraButton.of(linked(awake = false), isConnected = true))
         // The link is up but the camera is not answering yet: Wake Up again would start over

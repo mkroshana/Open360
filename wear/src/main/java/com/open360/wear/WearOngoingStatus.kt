@@ -25,6 +25,7 @@ object WearOngoingStatus {
         val isAwake: Boolean = false,
         val isRecording: Boolean = false,
         val linkedThroughPeer: Boolean = false,
+        val isWaitingForBluetooth: Boolean = false,
         val recordingStartedElapsedMs: Long? = null
     )
 
@@ -37,6 +38,7 @@ object WearOngoingStatus {
         snapshot.isConnected && snapshot.isAwake && snapshot.linkedThroughPeer -> "Through Phone"
         snapshot.isConnected && snapshot.isAwake -> "Camera Ready"
         snapshot.isConnected && !snapshot.isAwake -> "Camera Is Off"
+        snapshot.isWaitingForBluetooth -> "Bluetooth Is Off"
         else -> "Camera Connected"
     }
 
@@ -77,6 +79,7 @@ object WearOngoingStatus {
             isAwake = isAwake,
             isRecording = isRecording,
             linkedThroughPeer = linkedThroughPeer,
+            isWaitingForBluetooth = ble.isWaitingForBluetooth,
             recordingStartedElapsedMs = recordingStartedElapsedMs
         )
     }

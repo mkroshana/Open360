@@ -64,6 +64,10 @@ class WearOngoingStatusTest {
             )
         )
         assertEquals(
+            "Bluetooth Is Off",
+            WearOngoingStatus.templateFor(WearOngoingStatus.Snapshot(isWaitingForBluetooth = true))
+        )
+        assertEquals(
             "Camera Connected",
             WearOngoingStatus.templateFor(WearOngoingStatus.Snapshot())
         )

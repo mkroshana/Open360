@@ -66,4 +66,38 @@ class ReconnectPolicyTest {
         policy.reset()
         assertEquals(Action.RECONNECT, policy.onDrop(nowMs = 205_000L, answeredAtMs = 200_000L, linkWasReconnect = false))
     }
+
+    @Test
+    fun testAfterBluetoothWasOffTheCameraIsTriedForATimeHoweverOftenItTurnsTheLinkAway() {
+        val policy = policy()
+        policy.keepTryingUntil(140_000L)
+        // Turned away every second, more often than the three tries a drop gets
+        repeat(20) {
+            assertEquals(Action.RECONNECT, policy.onDrop(nowMs = 101_000L + it * 1000L, answeredAtMs = null, linkWasReconnect = true))
+        }
+        assertEquals(Action.RECONNECT, policy.onDrop(nowMs = 139_999L, answeredAtMs = null, linkWasReconnect = true))
+        assertEquals(Action.GIVE_UP, policy.onDrop(nowMs = 140_000L, answeredAtMs = null, linkWasReconnect = true))
+    }
+
+    @Test
+    fun testOnceTheCameraHasAnsweredTheReconnectionsAreCountedAgain() {
+        val policy = policy()
+        policy.keepTryingUntil(140_000L)
+        // Answered at 103 s, dropped at 108 s, and gone from then on
+        assertEquals(Action.RECONNECT, policy.onDrop(nowMs = 108_000L, answeredAtMs = 103_000L, linkWasReconnect = true))
+        assertEquals(Action.RECONNECT, policy.onDrop(nowMs = 110_000L, answeredAtMs = null, linkWasReconnect = true))
+        assertEquals(Action.RECONNECT, policy.onDrop(nowMs = 112_000L, answeredAtMs = null, linkWasReconnect = true))
+        assertEquals(Action.GIVE_UP, policy.onDrop(nowMs = 114_000L, answeredAtMs = null, linkWasReconnect = true))
+    }
+
+    @Test
+    fun testConnectingFromTheAppEndsTheTimeGivenAfterBluetoothWasOff() {
+        val policy = policy()
+        policy.keepTryingUntil(140_000L)
+        policy.reset()
+        // A link opened from the app that fails is left alone, as ever
+        assertEquals(Action.STAY_DISCONNECTED, policy.onDrop(nowMs = 105_000L, answeredAtMs = null, linkWasReconnect = false))
+        repeat(3) { assertEquals(Action.RECONNECT, policy.onDrop(nowMs = 106_000L, answeredAtMs = null, linkWasReconnect = true)) }
+        assertEquals(Action.GIVE_UP, policy.onDrop(nowMs = 107_000L, answeredAtMs = null, linkWasReconnect = true))
+    }
 }

@@ -1271,7 +1271,7 @@ private fun OfflineHeader(
     pillToNameGap: Dp = 2.dp
 ) {
     val linked = ble.connectionStatus == BleConnectionStatus.CONNECTED
-    val looking = isMovingLink || ble.isWaking || ble.isReconnecting ||
+    val looking = isMovingLink || ble.isWaking || (ble.isReconnecting && !ble.isWaitingForBluetooth) ||
         ble.connectionStatus == BleConnectionStatus.SCANNING || ble.connectionStatus == BleConnectionStatus.CONNECTING
     val displayModel = ble.resolvedModel ?: Insta360CameraModel.GO_3S
     val dotState = CameraStatusText.statusDotState(

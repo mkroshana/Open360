@@ -36,6 +36,9 @@ object CameraNotificationText {
         val linked = ble.connectionStatus == BleConnectionStatus.CONNECTED
         val idleText = throughPeer?.let { "Controlled through Open360 on your $it" } ?: TEXT_OWN_LINK
         if (movingLink) return CameraNotificationContent("Moving the Link", idleText, isRecording = isRecording)
+        if (ble.isWaitingForBluetooth) {
+            return CameraNotificationContent("Bluetooth Is Off", "Turn it on to link to the camera again")
+        }
         if (!linked) {
             val title = if (ble.isReconnecting) "Connecting to Camera" else TITLE_CONNECTED
             return CameraNotificationContent(title, idleText)
@@ -98,7 +101,8 @@ data class CameraAlertMessage(val alert: CameraAlert, val title: String, val tex
  * a condition is raised when it starts to hold, not for as long as it holds.
  *
  * A link that ends during a recording is raised once it is clear the link is not coming back by
- * itself: at once when it is left disconnected, and when reconnecting gives up otherwise. A link
+ * itself: at once when it is left disconnected, and when reconnecting gives up otherwise. One that
+ * ended because Bluetooth went off is raised once Bluetooth has stayed off for a little. A link
  * that is back, with the camera answering, raises nothing.
  */
 class CameraAlertTracker {
@@ -128,7 +132,11 @@ class CameraAlertTracker {
                 raised += CameraAlertMessage(
                     CameraAlert.LINK_LOST,
                     "Camera Link Lost",
-                    "The camera was recording. It may still be, without GPS."
+                    if (now.isWaitingForBluetooth) {
+                        "Bluetooth went off. The camera may still be recording, without GPS."
+                    } else {
+                        "The camera was recording. It may still be, without GPS."
+                    }
                 )
             }
         }

@@ -101,6 +101,17 @@ class CameraNotificationTest {
     }
 
     @Test
+    fun whileBluetoothIsOffTheNotificationSaysSo() {
+        val waiting = BleCameraState(isReconnecting = true, isWaitingForBluetooth = true)
+        for (state in listOf(waiting, waiting.copy(isReconnecting = false))) {
+            val shown = content(state)
+            assertEquals("Bluetooth Is Off", shown.title)
+            assertEquals("Turn it on to link to the camera again", shown.text)
+            assertNull(shown.action)
+        }
+    }
+
+    @Test
     fun aCameraLinkedThroughTheOtherDeviceSaysSoAndKeepsTheShutter() {
         val shown = content(on(), throughPeer = "watch")
         assertEquals("Video · 1 h 34 min left · Battery 84% · Through your watch", shown.text)
@@ -219,6 +230,33 @@ class CameraNotificationTest {
 
         val back = alerts(on(isRecording = true), silent, reconnecting, silent, on(), on(isRecording = true))
         assertEquals(List(6) { emptyList<CameraAlert>() }, back)
+    }
+
+    @Test
+    fun bluetoothThatIsSoonBackRaisesNothing() {
+        val waiting = BleCameraState(isReconnecting = true, isWaitingForBluetooth = true)
+        val reconnecting = BleCameraState(connectionStatus = BleConnectionStatus.CONNECTING, isReconnecting = true)
+        val raised = alerts(on(isRecording = true), waiting, reconnecting, on(), on(isRecording = true))
+        assertEquals(List(5) { emptyList<CameraAlert>() }, raised)
+    }
+
+    @Test
+    fun bluetoothThatStaysOffDuringARecordingIsRaisedOnce() {
+        val waiting = BleCameraState(isReconnecting = true, isWaitingForBluetooth = true)
+        val stillOff = BleCameraState(isWaitingForBluetooth = true)
+        val reconnecting = BleCameraState(connectionStatus = BleConnectionStatus.CONNECTING, isReconnecting = true)
+        // Back on in the end, with the camera gone
+        val raised = alerts(on(isRecording = true), waiting, stillOff, reconnecting, BleCameraState())
+        assertEquals(listOf(emptyList(), emptyList(), listOf(CameraAlert.LINK_LOST), emptyList(), emptyList()), raised)
+
+        val tracker = CameraAlertTracker()
+        tracker.update(on(isRecording = true))
+        assertEquals(
+            "Bluetooth went off. The camera may still be recording, without GPS.",
+            tracker.update(stillOff).single().text
+        )
+        // With nothing being recorded there is nothing to raise
+        assertEquals(List(3) { emptyList<CameraAlert>() }, alerts(on(), waiting, stillOff))
     }
 
     @Test

@@ -482,6 +482,7 @@ fun CameraStatusCard(
                     server.isAdvertising -> "Broadcasting as GPS Remote"
                     ble.connectionStatus == BleConnectionStatus.SCANNING -> "Looking for Camera..."
                     ble.connectionStatus == BleConnectionStatus.CONNECTING -> "Connecting to Camera..."
+                    ble.isWaitingForBluetooth -> "Bluetooth Is Off"
                     else -> "Disconnected"
                 }
 
@@ -546,6 +547,7 @@ fun CameraStatusCard(
                                 directState.isConnecting -> "Opening ${preferredTransport.label} session..."
                                 preferredTransport != CameraTransportMode.BLE_DIRECT -> preferredTransport.summary
                                 isAsleep && ble.isWaking -> "Switching the camera on. It takes a few seconds."
+                                ble.isWaitingForBluetooth -> "Turn it on and Open360 links to the camera again."
                                 button == CameraButton.STOP -> "Looking for the camera. Keep it nearby."
                                 isAsleep -> "Camera is nearby but off. Tap Wake Up or press its button to turn it on."
                                 uiState.wakeUpId != null -> "Keep the camera nearby and tap Connect. Open360 switches it on if it is off."

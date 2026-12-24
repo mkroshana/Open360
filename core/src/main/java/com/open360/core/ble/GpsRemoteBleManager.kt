@@ -18,7 +18,10 @@ import android.bluetooth.le.ScanCallback
 import android.bluetooth.le.ScanFilter
 import android.bluetooth.le.ScanResult
 import android.bluetooth.le.ScanSettings
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.ParcelUuid
@@ -33,6 +36,7 @@ import com.open360.core.control.CameraReply
 import com.open360.core.gps.GpsSendPacer
 import com.open360.core.gps.GpsSendQueue
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -129,6 +133,9 @@ data class BleCameraState(
     // Set while the link is being opened again by itself after it dropped soon after the camera
     // started answering, as a GO 3S switched on while linked does
     val isReconnecting: Boolean = false,
+    // Set once the phone's Bluetooth has gone off with the link up or being opened, until it is
+    // back on, when the link is opened again, or has stayed off for too long
+    val isWaitingForBluetooth: Boolean = false,
     // Set from Wake Up until the camera answers or the attempt ends, including while the fresh
     // link for it is opened
     val isWaking: Boolean = false,
@@ -169,7 +176,11 @@ data class BleCameraState(
  * - Wake-up beacon: iBeacon manufacturer advertisement (Apple 0x004c, "ORBIT").
  * - Reliable sequential write queue avoiding Android BLE concurrency collisions.
  */
-class GpsRemoteBleManager(private val context: Context) {
+class GpsRemoteBleManager(
+    private val context: Context,
+    // Where its work and its waits run; the tests give one whose time they move on themselves
+    dispatcher: CoroutineDispatcher = Dispatchers.IO
+) {
 
     companion object {
         private const val TAG = "GpsRemoteBleManager"
@@ -259,6 +270,23 @@ class GpsRemoteBleManager(private val context: Context) {
         private const val MAX_AUTO_RECONNECTS = 3
         private const val RECONNECT_DELAY_MS = 1000L
 
+        // Bluetooth going off takes the link with it, whatever its age, and it is opened again once
+        // Bluetooth is back. Android restarts its Bluetooth within seconds after a fault, so the
+        // link counts as lost only after this long without it.
+        private const val BLUETOOTH_RESTART_MS = 10_000L
+
+        // How long after that Bluetooth is still waited for: with a recording left running on the
+        // camera, until its GPS would go back further than the fixes remembered (10 minutes in
+        // all), and otherwise for a minute in all
+        private const val BLUETOOTH_WAIT_RECORDING_MS = 590_000L
+        private const val BLUETOOTH_WAIT_MS = 50_000L
+
+        // How long the camera is then looked for, and a link to it tried again. A camera whose
+        // link was cut turned new ones away for up to about 7 s.
+        private const val FIND_AGAIN_MS = 40_000L
+
+        private const val BLUETOOTH_IS_OFF = "Bluetooth is off or not available. Turn it on to find the camera."
+
         // A camera that is on answers as soon as the link is up. One that has not answered within
         // this long is off, and the link is let go.
         private const val SILENT_LINK_MS = 3000L
@@ -293,7 +321,7 @@ class GpsRemoteBleManager(private val context: Context) {
             foundStartAtMs <= maxOf(streamStartAtMs, lastHeardAtMs) + SAME_RECORDING_MARGIN_MS
     }
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + dispatcher)
     private val bluetoothManager = context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
     private val bluetoothAdapter: BluetoothAdapter? get() = bluetoothManager?.adapter
 
@@ -302,6 +330,9 @@ class GpsRemoteBleManager(private val context: Context) {
 
     @Volatile
     private var activeGatt: BluetoothGatt? = null
+    // The camera last linked to, to open its link again
+    @Volatile
+    private var linkedDevice: BluetoothDevice? = null
     @Volatile
     private var writeCharacteristic: BluetoothGattCharacteristic? = null
     private var sequenceNumber = 1
@@ -426,6 +457,21 @@ class GpsRemoteBleManager(private val context: Context) {
     @Volatile
     private var idleLinkJob: Job? = null
 
+    // Held while a link's end is taken and while Bluetooth starts to be waited for, as the link's
+    // callback and Bluetooth going off can tell of the same end at the same moment
+    private val linkLock = Any()
+
+    // What Android says of the phone's Bluetooth, dealt with in order and off the main thread,
+    // which closing a link with a Bluetooth that is going away could hold up
+    private val bluetoothStates = Channel<Int>(Channel.UNLIMITED)
+    private val bluetoothReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            bluetoothStates.trySend(intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, BluetoothAdapter.ERROR))
+        }
+    }
+    // Whether Bluetooth is on, as last heard; taken to be until it is heard to go off
+    private val bluetoothOn = MutableStateFlow(true)
+
     // Both are used only by the write queue worker
     private val gpsPacer = GpsSendPacer(GPS_SEND_RECORDS_PER_SECOND, GPS_SEND_MAX_BURST)
     @Volatile
@@ -445,6 +491,21 @@ class GpsRemoteBleManager(private val context: Context) {
                 }
             }
         }
+        scope.launch {
+            for (state in bluetoothStates) {
+                when (state) {
+                    BluetoothAdapter.STATE_TURNING_OFF, BluetoothAdapter.STATE_OFF -> onBluetoothOff()
+                    BluetoothAdapter.STATE_ON -> onBluetoothOn()
+                }
+            }
+        }
+        // Only Android itself can send it; exported, as its Bluetooth may be the one that does
+        ContextCompat.registerReceiver(
+            context,
+            bluetoothReceiver,
+            IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED),
+            ContextCompat.RECEIVER_EXPORTED
+        )
     }
 
     private fun nextSeq(): Int = synchronized(subModeLock) {
@@ -589,16 +650,25 @@ class GpsRemoteBleManager(private val context: Context) {
         }
 
         val scanner = bluetoothAdapter?.bluetoothLeScanner ?: run {
-            _state.update { it.copy(lastError = "Bluetooth is off or not available. Turn it on to find the camera.") }
+            _state.update { it.copy(lastError = BLUETOOTH_IS_OFF) }
             return
         }
 
         val status = _state.value.connectionStatus
         if (status == BleConnectionStatus.CONNECTING || status == BleConnectionStatus.CONNECTED) return
         stopScan()
+        // Takes the place of a wait for Bluetooth that has just come back
+        reconnectJob?.cancel()
         reconnectPolicy.reset()
 
-        _state.update { it.copy(connectionStatus = BleConnectionStatus.SCANNING, lastError = null) }
+        _state.update {
+            it.copy(
+                connectionStatus = BleConnectionStatus.SCANNING,
+                isReconnecting = false,
+                isWaitingForBluetooth = false,
+                lastError = null
+            )
+        }
 
         // Scan broadly in low-latency foreground mode and classify in BleScanMatcher so cameras
         // advertising BE80, CE80, AE00, 0x4F47 manufacturer data, or model/iBeacon prefixes are all found.
@@ -736,6 +806,7 @@ class GpsRemoteBleManager(private val context: Context) {
         answeringSinceMs = null
         lastAnsweringSinceMs = null
         linkIsReconnect = isReconnect
+        linkedDevice = device
         val safeName = discoveredName.ifEmpty { device.name ?: "Insta360 Camera" }
         val tokens = safeName.trim().split("\\s+".toRegex())
         val candidateSuffix = tokens.lastOrNull()
@@ -779,7 +850,7 @@ class GpsRemoteBleManager(private val context: Context) {
         return when (reconnectPolicy.onDrop(now, answeredAt, wasReconnect)) {
             ReconnectPolicy.Action.RECONNECT -> true
             ReconnectPolicy.Action.GIVE_UP -> {
-                Log.w(TAG, "Not reconnecting: $MAX_AUTO_RECONNECTS reconnections in a row did not hold")
+                Log.w(TAG, "Not reconnecting: the reconnections in a row did not hold")
                 false
             }
             ReconnectPolicy.Action.STAY_DISCONNECTED -> false
@@ -822,10 +893,207 @@ class GpsRemoteBleManager(private val context: Context) {
         }
     }
 
+    /**
+     * The phone's Bluetooth is going off or is off, which is told twice. Android does not
+     * tell an app that its links end with it (seen on 2026-12-24), so the link is ended here. A
+     * search for the camera ends with it too, and is left to be started again.
+     */
+    internal fun onBluetoothOff() {
+        bluetoothOn.value = false
+        val gatt = activeGatt
+        val state = _state.value
+        when {
+            state.isWaitingForBluetooth -> Unit
+            gatt != null -> onLinkEnded(gatt)
+            // A link about to be opened again, or its camera being looked for
+            state.connectionStatus == BleConnectionStatus.CONNECTING -> waitForBluetooth()
+            state.connectionStatus == BleConnectionStatus.SCANNING -> {
+                disconnect()
+                _state.update { it.copy(lastError = BLUETOOTH_IS_OFF) }
+            }
+        }
+    }
+
+    internal fun onBluetoothOn() {
+        _state.update { if (it.lastError == BLUETOOTH_IS_OFF) it.copy(lastError = null) else it }
+        bluetoothOn.value = true
+    }
+
+    /**
+     * Opens the link again once Bluetooth is back on. Unlike a link that drops by itself
+     * ([ReconnectPolicy]), one that ended with Bluetooth says nothing against the camera, which is
+     * still there and may still be recording, however long the link had held. Disconnecting from
+     * the app ends the wait.
+     */
+    private fun waitForBluetooth(): Unit = synchronized(linkLock) {
+        Log.i(TAG, "Bluetooth is off: the link is opened again once it is back on")
+        reconnectJob?.cancel()
+        stopScan()
+        _state.update {
+            it.copy(
+                connectionStatus = BleConnectionStatus.DISCONNECTED,
+                isReconnecting = true,
+                isWaitingForBluetooth = true
+            )
+        }
+        reconnectJob = scope.launch {
+            if (!isBluetoothBackWithin(BLUETOOTH_RESTART_MS)) {
+                // No longer about to be back, which is what makes it a link lost
+                _state.update { it.copy(connectionStatus = BleConnectionStatus.DISCONNECTED, isReconnecting = false) }
+                val recording = _state.value.heldStreamStartAtMs != null
+                if (!isBluetoothBackWithin(if (recording) BLUETOOTH_WAIT_RECORDING_MS else BLUETOOTH_WAIT_MS)) {
+                    Log.i(TAG, "Bluetooth has stayed off: no longer waiting for it")
+                    _state.update {
+                        it.copy(
+                            connectionStatus = BleConnectionStatus.DISCONNECTED,
+                            isWaitingForBluetooth = false,
+                            lastError = BLUETOOTH_IS_OFF
+                        )
+                    }
+                    return@launch
+                }
+            }
+            Log.i(TAG, "Bluetooth is back on: looking for the camera")
+            reconnectPolicy.keepTryingUntil(SystemClock.elapsedRealtime() + FIND_AGAIN_MS)
+            _state.update {
+                it.copy(
+                    connectionStatus = BleConnectionStatus.CONNECTING,
+                    isReconnecting = true,
+                    isWaitingForBluetooth = false
+                )
+            }
+            delay(RECONNECT_DELAY_MS)
+            if (!bluetoothOn.value) {
+                // Off again at the moment it was found to be back
+                waitForBluetooth()
+                return@launch
+            }
+            val device = findAgain()
+            if (device == null) {
+                Log.w(TAG, "The camera was not found again")
+                _state.update { it.copy(connectionStatus = BleConnectionStatus.DISCONNECTED, isReconnecting = false) }
+                return@launch
+            }
+            connectGatt(device, _state.value.deviceName ?: "", isReconnect = true)
+        }
+    }
+
+    private suspend fun isBluetoothBackWithin(timeoutMs: Long): Boolean =
+        withTimeoutOrNull(timeoutMs) { bluetoothOn.first { it } } != null
+
+    /**
+     * Looks for the camera last linked to, and gives it once it is seen. It has to be: a phone
+     * whose Bluetooth has just come on may not know what kind of address the camera has, and
+     * then cannot link to it, until it has seen its advertisement. The scan is filtered, as Android
+     * stops one that is not while the screen is off. Null when the camera is not seen in time.
+     */
+    @SuppressLint("MissingPermission")
+    private suspend fun findAgain(): BluetoothDevice? {
+        val device = linkedDevice ?: return null
+        val seen = CompletableDeferred<BluetoothDevice>()
+        val callback = object : ScanCallback() {
+            override fun onScanResult(callbackType: Int, result: ScanResult?) {
+                result?.device?.takeIf { it.address == device.address }?.let { seen.complete(it) }
+            }
+
+            override fun onScanFailed(errorCode: Int) {
+                Log.e(TAG, "Could not look for the camera (error $errorCode), linking to it as it was")
+                seen.complete(device)
+            }
+        }
+        activeScanCallback = callback
+        try {
+            val scanner = bluetoothAdapter?.bluetoothLeScanner
+            if (scanner != null) {
+                val settings = ScanSettings.Builder()
+                    .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
+                    .build()
+                scanner.startScan(cameraScanFilters(), settings, callback)
+            } else {
+                seen.complete(device)
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Exception starting BLE scan", e)
+            seen.complete(device)
+        }
+        try {
+            return withTimeoutOrNull(FIND_AGAIN_MS) { seen.await() }
+        } finally {
+            if (activeScanCallback === callback) stopScan()
+        }
+    }
+
+    /** What the camera's advertisement is known by, as BleScanMatcher knows it: its service, its maker or its name. */
+    private fun cameraScanFilters(): List<ScanFilter> = buildList {
+        BleScanMatcher.KNOWN_CAMERA_SERVICE_UUIDS.forEach {
+            add(ScanFilter.Builder().setServiceUuid(ParcelUuid(it)).build())
+        }
+        add(ScanFilter.Builder().setManufacturerData(BleScanMatcher.MANUFACTURER_ID_INSTA360_OG, ByteArray(0)).build())
+        _state.value.deviceName?.let { add(ScanFilter.Builder().setDeviceName(it).build()) }
+    }
+
     private fun drainWriteQueue() {
         while (writeChannel.tryReceive().isSuccess) {
             // Discard packets queued for a link that has ended
         }
+    }
+
+    /**
+     * The link on [gatt] has ended, as its callback says or because Bluetooth has gone off: it is
+     * opened again by itself where [ReconnectPolicy] says so, or once Bluetooth is back on.
+     */
+    @SuppressLint("MissingPermission")
+    private fun onLinkEnded(gatt: BluetoothGatt) {
+        synchronized(linkLock) {
+            if (gatt !== activeGatt) return
+            activeGatt = null
+        }
+        gatt.close()
+        writeCharacteristic = null
+        attMtu = 23
+        idleLinkJob?.cancel()
+        stopKeepAlive()
+        captureChangeTimeoutJob?.cancel()
+        gpsFlushRetry?.cancel()
+        pendingWriteAck?.complete(false)
+        drainWriteQueue()
+        gpsQueue.onLinkEnded()
+        holdStream()
+        forgetPhotoInProgress()
+        registrationJob?.cancel()
+        clockJob?.cancel()
+        // Its callback can come before Bluetooth is heard to be off
+        if (bluetoothAdapter?.isEnabled == false) bluetoothOn.value = false
+        val waits = !bluetoothOn.value
+        val reconnect = shouldReconnect() && !waits
+        synchronized(subModeLock) {
+            forgetPendingReplies()
+            _state.update {
+                it.copy(
+                    // A reconnection is about to be tried; Disconnected would only flash up
+                    connectionStatus = if (reconnect) BleConnectionStatus.CONNECTING else BleConnectionStatus.DISCONNECTED,
+                    isReconnecting = reconnect || waits,
+                    isWaitingForBluetooth = waits,
+                    isWaking = false,
+                    isLinkIdle = false,
+                    isCameraAwake = false,
+                    isRecording = false,
+                    isCaptureStarting = false,
+                    isCaptureStopping = false,
+                    isTakingPhoto = false,
+                    batteryPercent = null,
+                    isCharging = false,
+                    cameraClockOffsetMs = null,
+                    cameraModel = null,
+                    reportedDeviceType = null,
+                    reportedSerialNumber = null,
+                    isCameraWifiReady = false,
+                    details = CameraDetails(),
+                    wakeUpRegistration = it.wakeUpRegistration.afterLinkDown()
+                )
+            }
+        }
+        if (reconnect) reconnect(gatt.device) else if (waits) waitForBluetooth()
     }
 
     private val gattCallback = object : BluetoothGattCallback() {
@@ -842,49 +1110,7 @@ class GpsRemoteBleManager(private val context: Context) {
                 gatt.requestMtu(247)
             } else {
                 Log.w(TAG, "GATT disconnected or failed, status=$status, newState=$newState")
-                activeGatt = null
-                gatt.close()
-                writeCharacteristic = null
-                attMtu = 23
-                idleLinkJob?.cancel()
-                stopKeepAlive()
-                captureChangeTimeoutJob?.cancel()
-                gpsFlushRetry?.cancel()
-                pendingWriteAck?.complete(false)
-                drainWriteQueue()
-                gpsQueue.onLinkEnded()
-                holdStream()
-                forgetPhotoInProgress()
-                registrationJob?.cancel()
-                clockJob?.cancel()
-                val reconnect = shouldReconnect()
-                if (reconnect) reconnect(gatt.device)
-                synchronized(subModeLock) {
-                    forgetPendingReplies()
-                    _state.update {
-                        it.copy(
-                            // A reconnection is about to be tried; Disconnected would only flash up
-                            connectionStatus = if (reconnect) BleConnectionStatus.CONNECTING else BleConnectionStatus.DISCONNECTED,
-                            isReconnecting = reconnect,
-                            isWaking = false,
-                            isLinkIdle = false,
-                            isCameraAwake = false,
-                            isRecording = false,
-                            isCaptureStarting = false,
-                            isCaptureStopping = false,
-                            isTakingPhoto = false,
-                            batteryPercent = null,
-                            isCharging = false,
-                            cameraClockOffsetMs = null,
-                            cameraModel = null,
-                            reportedDeviceType = null,
-                            reportedSerialNumber = null,
-                            isCameraWifiReady = false,
-                            details = CameraDetails(),
-                            wakeUpRegistration = it.wakeUpRegistration.afterLinkDown()
-                        )
-                    }
-                }
+                onLinkEnded(gatt)
             }
         }
 
@@ -2319,6 +2545,16 @@ class GpsRemoteBleManager(private val context: Context) {
         }
     }
 
+    /** Lets go of the link and stops listening for Bluetooth, once the app is done with it. */
+    fun close() {
+        try {
+            context.unregisterReceiver(bluetoothReceiver)
+        } catch (_: IllegalArgumentException) {
+            // Closed already
+        }
+        disconnect()
+    }
+
     /**
      * Cleanly disconnects and releases Bluetooth resources.
      */
@@ -2358,6 +2594,7 @@ class GpsRemoteBleManager(private val context: Context) {
                 it.copy(
                     connectionStatus = BleConnectionStatus.DISCONNECTED,
                     isReconnecting = false,
+                    isWaitingForBluetooth = false,
                     isWaking = false,
                     isLinkIdle = false,
                     isCameraAwake = false,

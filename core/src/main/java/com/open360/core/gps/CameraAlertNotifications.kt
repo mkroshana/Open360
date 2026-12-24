@@ -52,6 +52,11 @@ object CameraAlertNotifications {
         }
     }
 
+    /** Takes down the alert of one kind, once it no longer holds. */
+    fun cancel(context: Context, alert: CameraAlert) {
+        context.getSystemService(NotificationManager::class.java)?.cancel(id(alert))
+    }
+
     /** Takes down every alert, as when the app comes on screen and shows the camera itself. */
     fun cancelAll(context: Context) {
         val manager = context.getSystemService(NotificationManager::class.java) ?: return

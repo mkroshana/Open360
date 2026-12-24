@@ -1,11 +1,17 @@
 package com.open360.core.ble
 
+import android.bluetooth.BluetoothDevice
+import android.bluetooth.BluetoothGatt
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -88,8 +94,10 @@ class GpsRemoteBleManagerTest {
         override fun checkSelfPermission(permission: String): Int = PackageManager.PERMISSION_GRANTED
     }
 
-    private fun createManager(): Pair<GpsRemoteBleManager, CopyOnWriteArrayList<Go2BleProtocol.DecodedInnerMessage>> {
-        val manager = GpsRemoteBleManager(FakeBleContext())
+    private fun createManager(
+        dispatcher: CoroutineDispatcher = Dispatchers.IO
+    ): Pair<GpsRemoteBleManager, CopyOnWriteArrayList<Go2BleProtocol.DecodedInnerMessage>> {
+        val manager = GpsRemoteBleManager(FakeBleContext(), dispatcher)
         manager.setConnectionStatusForTesting(BleConnectionStatus.CONNECTED, isCameraAwake = true)
         val queued = CopyOnWriteArrayList<Go2BleProtocol.DecodedInnerMessage>()
         manager.onPacketQueuedForTesting = { packet ->
@@ -665,6 +673,152 @@ class GpsRemoteBleManagerTest {
         assertTrue(manager.state.value.isRecording)
         assertWaiting(3, manager)
         manager.disconnect()
+    }
+
+    // The phone's Bluetooth going off, with which Android does not tell the app that its link ends
+
+    /** A manager whose link is up and whose waits run on the test's own time. */
+    private fun TestScope.linkedManager(): GpsRemoteBleManager {
+        val (manager, _) = createManager(StandardTestDispatcher(testScheduler))
+        fun <T> stub(type: Class<T>): T = type.getDeclaredConstructor().apply { isAccessible = true }.newInstance()
+        field("activeGatt").set(manager, stub(BluetoothGatt::class.java))
+        field("linkedDevice").set(manager, stub(BluetoothDevice::class.java))
+        return manager
+    }
+
+    private fun field(name: String) =
+        GpsRemoteBleManager::class.java.getDeclaredField(name).apply { isAccessible = true }
+
+    /** Whether the link has been opened again by the app itself. */
+    private fun isOpenedAgain(manager: GpsRemoteBleManager) = field("linkIsReconnect").getBoolean(manager)
+
+    @Test
+    fun bluetoothGoingOffEndsTheLinkAndKeepsTheRecordingsGps() = runTest {
+        val manager = linkedManager()
+        manager.handleIncomingNotification(videoStarting)
+        manager.onBluetoothOff()
+
+        val waiting = manager.state.value
+        assertEquals(BleConnectionStatus.DISCONNECTED, waiting.connectionStatus)
+        assertTrue(waiting.isWaitingForBluetooth)
+        assertTrue(waiting.isReconnecting)
+        assertFalse(waiting.isCameraAwake)
+        assertFalse(waiting.isRecording)
+        assertEquals(0L, waiting.heldStreamStartAtMs)
+        manager.close()
+    }
+
+    @Test
+    fun theLinkIsOpenedAgainOnceBluetoothIsBack() = runTest {
+        val manager = linkedManager()
+        manager.handleIncomingNotification(videoStarting)
+        manager.onBluetoothOff()
+        advanceTimeBy(3_000L)
+        assertTrue(manager.state.value.isWaitingForBluetooth)
+
+        manager.onBluetoothOn()
+        runCurrent()
+        val looking = manager.state.value
+        assertEquals(BleConnectionStatus.CONNECTING, looking.connectionStatus)
+        assertTrue(looking.isReconnecting)
+        assertFalse(looking.isWaitingForBluetooth)
+        assertFalse(isOpenedAgain(manager))
+
+        advanceTimeBy(1_001L)
+        assertTrue(isOpenedAgain(manager))
+        assertEquals(0L, manager.state.value.heldStreamStartAtMs)
+        manager.close()
+    }
+
+    @Test
+    fun aLinkCountsAsLostOnceBluetoothHasBeenOffForTenSeconds() = runTest {
+        val manager = linkedManager()
+        manager.onBluetoothOff()
+        advanceTimeBy(10_000L)
+        assertTrue(manager.state.value.isReconnecting)
+        advanceTimeBy(1L)
+        assertFalse(manager.state.value.isReconnecting)
+        // It is still opened again when Bluetooth comes back later
+        assertTrue(manager.state.value.isWaitingForBluetooth)
+        manager.onBluetoothOn()
+        advanceTimeBy(1_001L)
+        assertTrue(isOpenedAgain(manager))
+        manager.close()
+    }
+
+    @Test
+    fun bluetoothIsWaitedForAMinuteAndWithARecordingTenMinutes() = runTest {
+        for ((recording, limitMs) in listOf(false to 60_000L, true to 600_000L)) {
+            val manager = linkedManager()
+            if (recording) manager.handleIncomingNotification(videoStarting)
+            manager.onBluetoothOff()
+            advanceTimeBy(limitMs)
+            assertTrue(manager.state.value.isWaitingForBluetooth)
+            advanceTimeBy(1L)
+            assertFalse(manager.state.value.isWaitingForBluetooth)
+            assertNotNull(manager.state.value.lastError)
+
+            // From then on it is linked again only from the app
+            manager.onBluetoothOn()
+            advanceTimeBy(60_000L)
+            assertEquals(BleConnectionStatus.DISCONNECTED, manager.state.value.connectionStatus)
+            assertNull(manager.state.value.lastError)
+            manager.close()
+        }
+    }
+
+    @Test
+    fun aLinkTheUserEndedIsNotOpenedAgainWithBluetooth() = runTest {
+        // Before Bluetooth went off, while it was off, and as the camera was about to be looked for
+        val endings = listOf<(GpsRemoteBleManager) -> Unit>(
+            { it.disconnect(); it.onBluetoothOff(); it.onBluetoothOn() },
+            { it.onBluetoothOff(); advanceTimeBy(3_000L); it.disconnect(); it.onBluetoothOn() },
+            { it.onBluetoothOff(); it.onBluetoothOn(); advanceTimeBy(500L); it.disconnect() }
+        )
+        for (end in endings) {
+            val manager = linkedManager()
+            end(manager)
+            advanceTimeBy(60_000L)
+            val state = manager.state.value
+            assertEquals(BleConnectionStatus.DISCONNECTED, state.connectionStatus)
+            assertFalse(state.isWaitingForBluetooth)
+            assertFalse(state.isReconnecting)
+            assertFalse(isOpenedAgain(manager))
+            manager.close()
+        }
+    }
+
+    @Test
+    fun bluetoothGoingOffAgainIsWaitedForAgain() = runTest {
+        val manager = linkedManager()
+        manager.onBluetoothOff()
+        manager.onBluetoothOn()
+        // About to look for the camera
+        advanceTimeBy(500L)
+        assertEquals(BleConnectionStatus.CONNECTING, manager.state.value.connectionStatus)
+        manager.onBluetoothOff()
+        advanceTimeBy(5_000L)
+        assertTrue(manager.state.value.isWaitingForBluetooth)
+        assertFalse(isOpenedAgain(manager))
+
+        manager.onBluetoothOn()
+        advanceTimeBy(1_001L)
+        assertTrue(isOpenedAgain(manager))
+        manager.close()
+    }
+
+    @Test
+    fun aSearchForTheCameraEndsWithBluetoothAndSaysWhy() = runTest {
+        val (manager, _) = createManager(StandardTestDispatcher(testScheduler))
+        manager.setConnectionStatusForTesting(BleConnectionStatus.SCANNING, isCameraAwake = false)
+        manager.onBluetoothOff()
+        assertEquals(BleConnectionStatus.DISCONNECTED, manager.state.value.connectionStatus)
+        assertFalse(manager.state.value.isWaitingForBluetooth)
+        assertNotNull(manager.state.value.lastError)
+
+        manager.onBluetoothOn()
+        assertNull(manager.state.value.lastError)
+        manager.close()
     }
 
     @Test
