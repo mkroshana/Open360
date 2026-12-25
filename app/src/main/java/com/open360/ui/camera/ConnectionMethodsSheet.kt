@@ -83,6 +83,8 @@ import com.open360.core.network.CameraWifiResolver
 import com.open360.core.ui.Insta360Icons
 import com.open360.core.usb.CameraUsbClient
 import com.open360.core.usb.Insta360UsbConfig
+import com.open360.ui.LowWindow
+import com.open360.ui.besideCutout
 import com.open360.ui.theme.EaseOutCubic
 import com.open360.ui.theme.PillSegmentOption
 import com.open360.ui.theme.PillSegmentedControl
@@ -113,7 +115,8 @@ fun ConnectionMethodsSheet(
     onSaveStationHostIp: (String) -> Unit,
     onSelectClassicSppAddress: (String) -> Unit,
     onSelectModelOverride: (Insta360CameraModel?) -> Unit,
-    onDisconnectBle: () -> Unit = {}
+    onDisconnectBle: () -> Unit = {},
+    lowWindow: LowWindow? = null
 ) {
     val sheetState = rememberBottomSheetState(
         initialValue = SheetValue.Hidden,
@@ -125,6 +128,7 @@ fun ConnectionMethodsSheet(
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
+        modifier = Modifier.besideCutout(lowWindow),
         sheetState = sheetState,
         containerColor = MaterialTheme.colorScheme.surfaceContainerLow
     ) {

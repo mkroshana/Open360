@@ -118,6 +118,8 @@ import com.open360.core.model.CaptureMode
 import com.open360.core.peer.LinkMove
 import com.open360.core.sensors.SensorKind
 import com.open360.core.sensors.SportsSensorsState
+import com.open360.ui.LowWindow
+import com.open360.ui.fitWidth
 import com.open360.ui.theme.EaseDrawer
 import com.open360.ui.theme.EaseOutCubic
 import com.open360.ui.theme.PillSegmentOption
@@ -129,6 +131,7 @@ import com.open360.ui.theme.pluralize
 import com.open360.ui.theme.rememberPressScale
 import com.open360.ui.theme.rememberReducedMotion
 import com.open360.ui.theme.statusColors
+import com.open360.ui.underGestureBar
 import java.util.Locale
 
 @Composable
@@ -141,7 +144,8 @@ fun CameraScreen(
     onOpenConnectionMethods: () -> Unit = {},
     onConnectDirect: (CameraTransportMode) -> Unit = {},
     onDisconnectDirect: () -> Unit = {},
-    onToggleGpsRemoteServer: (Boolean) -> Unit = {}
+    onToggleGpsRemoteServer: (Boolean) -> Unit = {},
+    lowWindow: LowWindow? = null
 ) {
     val uiState by viewModel.uiState.collectAsState()
     val sensors by viewModel.sportsSensors.state.collectAsState()
@@ -164,7 +168,9 @@ fun CameraScreen(
                 .weight(1f)
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 12.dp),
+                .fitWidth(lowWindow)
+                .padding(horizontal = 16.dp, vertical = 12.dp)
+                .padding(bottom = lowWindow.underGestureBar),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             // Shown until Wake Up is set up or the card is dismissed
@@ -196,7 +202,8 @@ fun CameraScreen(
                         viewModel.onCameraButton(button)
                     }
                 },
-                onMoveLink = { viewModel.moveLink() }
+                onMoveLink = { viewModel.moveLink() },
+                shutterBelow = lowWindow == null
             )
 
             // Live GPS Telemetry Card
@@ -304,7 +311,8 @@ fun CameraStatusCard(
     onOpenConnectionMethods: () -> Unit = {},
     onConnectDirect: (CameraTransportMode) -> Unit = {},
     onDisconnectDirect: () -> Unit = {},
-    onToggleGpsRemoteServer: (Boolean) -> Unit = {}
+    onToggleGpsRemoteServer: (Boolean) -> Unit = {},
+    shutterBelow: Boolean = true
 ) {
     val ble = uiState.bleState
     val server = uiState.serverState
@@ -543,7 +551,8 @@ fun CameraStatusCard(
                         // Two lines kept for it, so the button under it stays put from Connect to Stop
                         Text(
                             text = when {
-                                directState.isConnected -> "${preferredTransport.label} active • Tap the shutter below or open Live View"
+                                directState.isConnected -> "${preferredTransport.label} active • Tap the shutter " +
+                                    (if (shutterBelow) "below " else "") + "or open Live View"
                                 directState.isConnecting -> "Opening ${preferredTransport.label} session..."
                                 preferredTransport != CameraTransportMode.BLE_DIRECT -> preferredTransport.summary
                                 isAsleep && ble.isWaking -> "Switching the camera on. It takes a few seconds."

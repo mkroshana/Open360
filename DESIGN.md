@@ -10,11 +10,11 @@ Project UI, layout, motion, and verification rules learned from design reviews a
 
 ## Spacing & layout
 
-- **Primary app destinations live as top-level `MainNavTab` entries in `ShortNavigationBar` (`app/src/main/java/com/open360/ui/Open360App.kt`), never nested as cards inside `Remote` or hidden behind top-bar icon actions.**
+- **Primary app destinations live as top-level `MainNavTab` entries in `ShortNavigationBar`, or in a wide and low window (`LowWindow`, a phone on its side) in a `NavigationRail` (`app/src/main/java/com/open360/ui/Open360App.kt`), never nested as cards inside `Remote` or hidden behind top-bar icon actions.**
   Why: keeps camera remote controls focused while giving live preview, footage, and settings equal single-tap access.
   <!-- 2026-11-24: "Live view should be on a separate tab" / "also move the settings to a tab" -->
 
-- **Top bar is always a persistent `CameraStatusTopBar` (`app/src/main/java/com/open360/ui/camera/CameraStatusTopBar.kt`) across every `MainNavTab` — never showing `"Open360"` — with a locked 2-line identity/status header plus live camera telemetry chips (battery, Action Pod, storage space, time/photos left, and warnings).**
+- **Top bar is always a persistent `CameraStatusTopBar` (`app/src/main/java/com/open360/ui/camera/CameraStatusTopBar.kt`) across every `MainNavTab` — never showing `"Open360"` — with a locked 2-line identity/status header plus live camera telemetry chips (battery, Action Pod, storage space, time/photos left, and warnings), which in a wide and low window (`LowWindow`) stand beside it in one row.**
   Why: keeps connected device identity, battery life, storage, and hardware warnings immediately visible on all screens without repeating a large status card inside `Remote` or shifting the header baseline across tabs.
   <!-- 2026-11-24: "camera status bar should be shown on top, dont need the app name, show the connected device all the battery life and storage and etc" -->
 

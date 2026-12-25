@@ -5,6 +5,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -73,7 +75,7 @@ fun WakeUpIdDialog(
         title = { Text("Wake-Up ID") },
         text = {
             BlurBehindDialog()
-            Column {
+            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
                 Text(
                     text = "The camera knows this app by this ID, and when it is off it only wakes for an ID it has allowed. The set-up makes one for you.",
                     style = MaterialTheme.typography.bodySmall,
@@ -136,7 +138,7 @@ private fun WakeUpIdEditDialog(
         title = { Text(if (current == null) "Enter a Wake-Up ID" else "Change the Wake-Up ID") },
         text = {
             BlurBehindDialog()
-            Column {
+            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
                 OutlinedTextField(
                     value = text,
                     onValueChange = { text = it },

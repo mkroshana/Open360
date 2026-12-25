@@ -2,9 +2,15 @@ package com.open360.ui
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.VideoLibrary
@@ -13,6 +19,8 @@ import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.ShortNavigationBar
 import androidx.compose.material3.ShortNavigationBarItem
 import androidx.compose.material3.Scaffold
@@ -31,7 +39,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -87,11 +97,11 @@ import com.open360.ui.settings.SettingsScreen
 import com.open360.ui.theme.AppThemeMode
 import kotlinx.coroutines.delay
 
-enum class MainNavTab(val title: String) {
-    REMOTE("Remote"),
-    LIVE_VIEW("Live View"),
-    FOOTAGE("Footage"),
-    SETTINGS("Settings")
+enum class MainNavTab(val title: String, val icon: ImageVector) {
+    REMOTE("Remote", Icons.Default.Videocam),
+    LIVE_VIEW("Live View", Icons.Default.Visibility),
+    FOOTAGE("Footage", Icons.Default.VideoLibrary),
+    SETTINGS("Settings", Icons.Default.Settings)
 }
 
 /**
@@ -468,263 +478,233 @@ fun Open360App(
         else -> CameraButton.of(ble, uiState.isConnected)
     }
 
-    Scaffold(
-        contentWindowInsets = WindowInsets(0, 0, 0, 0),
-        topBar = {
-            CameraStatusTopBar(
-                title = deviceTitle,
-                subtitle = subtitleText,
-                isRecording = effectiveRecording,
-                dotState = dotState,
-                ble = ble,
-                isReady = isReady,
-                isAsleep = isAsleep && !directState.isConnected,
-                cameraButton = topBarButton,
-                showQuickConnectButton = currentTab != MainNavTab.REMOTE,
-                showRefreshAction = currentTab == MainNavTab.FOOTAGE,
-                resolvedModel = resolvedModel,
-                transportMode = connectionSettings.preferredTransport,
-                directState = directState,
-                onOpenConnectionMethods = {
-                    connectionSheetTab = 0
-                    connectionSheetOpen = true
-                },
-                onCameraButton = { button ->
-                    when {
-                        (useDirectControl || (directState.isConnecting && !uiState.isConnected)) &&
-                            (button == CameraButton.DISCONNECT || button == CameraButton.STOP) -> {
-                            directBridge?.disconnect()
-                        }
-                        button == CameraButton.CONNECT && !uiState.isConnected && !directState.isConnected &&
-                            connectionSettings.preferredTransport != CameraTransportMode.BLE_DIRECT -> {
-                            connectDirectTransport(connectionSettings.preferredTransport)
-                        }
-                        button == CameraButton.CONNECT || button == CameraButton.WAKE_UP -> {
-                            onEnsureCameraPermissions { cameraViewModel.onCameraButton(button) }
-                        }
-                        else -> cameraViewModel.onCameraButton(button)
-                    }
-                },
-                onRefresh = { footageViewModel.refreshCurrentTab() }
-            )
-        },
-        bottomBar = {
-            Column {
-                UnifiedRecordingBar(
-                    currentMode = uiState.currentMode,
+    // The bars take turns at the bottom and at the sides; the tabs stay where they are in the
+    // composition, so they keep their state when the phone is turned
+    val lowWindow = LowWindow.of(
+        window = LocalWindowInfo.current.containerDpSize,
+        bars = WindowInsets.systemBars.union(WindowInsets.displayCutout).asPaddingValues()
+    )
+    val recordingBar: @Composable () -> Unit = {
+        UnifiedRecordingBar(
+            currentMode = uiState.currentMode,
+            isRecording = effectiveRecording,
+            isStarting = effectiveIsStarting,
+            isStopping = effectiveIsStopping,
+            isTakingPhoto = effectiveIsTakingPhoto,
+            durationSeconds = effectiveRecordingDurationSeconds,
+            isConnected = effectiveConnected,
+            isAsleep = isAsleep && !directState.isConnected,
+            isMovingLink = uiState.linkMove != null,
+            recordingModeName = CameraStatusText.recordingMode(ble.details.recordingState),
+            cameraMode = effectiveCameraMode,
+            onModeSelected = handleModeSelected,
+            onCameraModeSelected = handleCameraModeSelected,
+            onShutterClick = handleTimedShutterClick,
+            canOpenShootingSettings = canOpenShootingSettings,
+            onOpenShootingSettings = { shootingSheetOpen = true },
+            countdownSeconds = countdownSeconds,
+            sideWidth = lowWindow?.controlsWidth
+        )
+    }
+
+    Row(modifier = Modifier.fillMaxSize()) {
+        if (lowWindow != null) WordsThatFit {
+            NavigationRail(containerColor = MaterialTheme.colorScheme.surfaceContainer) {
+                Spacer(modifier = Modifier.weight(1f))
+                MainNavTab.entries.forEach { tab ->
+                    NavigationRailItem(
+                        icon = { NavTabIcon(tab) },
+                        label = { NavTabLabel(tab) },
+                        selected = currentTab == tab,
+                        onClick = { currentTab = tab }
+                    )
+                }
+                Spacer(modifier = Modifier.weight(1f))
+            }
+        }
+        Scaffold(
+            modifier = Modifier.weight(1f),
+            contentWindowInsets = WindowInsets(0, 0, 0, 0),
+            topBar = {
+                CameraStatusTopBar(
+                    title = deviceTitle,
+                    subtitle = subtitleText,
                     isRecording = effectiveRecording,
-                    isStarting = effectiveIsStarting,
-                    isStopping = effectiveIsStopping,
-                    isTakingPhoto = effectiveIsTakingPhoto,
-                    durationSeconds = effectiveRecordingDurationSeconds,
-                    isConnected = effectiveConnected,
+                    dotState = dotState,
+                    ble = ble,
+                    isReady = isReady,
                     isAsleep = isAsleep && !directState.isConnected,
-                    isMovingLink = uiState.linkMove != null,
-                    recordingModeName = CameraStatusText.recordingMode(ble.details.recordingState),
-                    cameraMode = effectiveCameraMode,
-                    onModeSelected = handleModeSelected,
-                    onCameraModeSelected = handleCameraModeSelected,
-                    onShutterClick = handleTimedShutterClick,
-                    canOpenShootingSettings = canOpenShootingSettings,
-                    onOpenShootingSettings = { shootingSheetOpen = true },
-                    countdownSeconds = countdownSeconds
-                )
-                HorizontalDivider(
-                    thickness = 1.dp,
-                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
-                )
-                // Material 3 Expressive's navigation bar, shorter than the one before it
-                ShortNavigationBar(containerColor = MaterialTheme.colorScheme.surfaceContainer) {
-                ShortNavigationBarItem(
-                    icon = {
-                        Icon(
-                            imageVector = Icons.Default.Videocam,
-                            contentDescription = null
-                        )
+                    cameraButton = topBarButton,
+                    showQuickConnectButton = currentTab != MainNavTab.REMOTE,
+                    showRefreshAction = currentTab == MainNavTab.FOOTAGE,
+                    resolvedModel = resolvedModel,
+                    transportMode = connectionSettings.preferredTransport,
+                    directState = directState,
+                    onOpenConnectionMethods = {
+                        connectionSheetTab = 0
+                        connectionSheetOpen = true
                     },
-                    label = {
-                        Text(
-                            text = "Remote",
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    },
-                    selected = currentTab == MainNavTab.REMOTE,
-                    onClick = { currentTab = MainNavTab.REMOTE }
-                )
-                ShortNavigationBarItem(
-                    icon = {
-                        Icon(
-                            imageVector = Icons.Default.Visibility,
-                            contentDescription = null
-                        )
-                    },
-                    label = {
-                        Text(
-                            text = "Live View",
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    },
-                    selected = currentTab == MainNavTab.LIVE_VIEW,
-                    onClick = { currentTab = MainNavTab.LIVE_VIEW }
-                )
-                ShortNavigationBarItem(
-                    icon = {
-                        Icon(
-                            imageVector = Icons.Default.VideoLibrary,
-                            contentDescription = null
-                        )
-                    },
-                    label = {
-                        Text(
-                            text = "Footage",
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    },
-                    selected = currentTab == MainNavTab.FOOTAGE,
-                    onClick = { currentTab = MainNavTab.FOOTAGE }
-                )
-                ShortNavigationBarItem(
-                    icon = {
-                        Icon(
-                            imageVector = Icons.Default.Settings,
-                            contentDescription = null
-                        )
-                    },
-                    label = {
-                        Text(
-                            text = "Settings",
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    },
-                    selected = currentTab == MainNavTab.SETTINGS,
-                    onClick = { currentTab = MainNavTab.SETTINGS }
-                )
-                }
-            }
-        }
-    ) { paddingValues ->
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(paddingValues)
-        ) {
-            when (currentTab) {
-                MainNavTab.REMOTE -> {
-                    screens.SaveableStateProvider("camera") {
-                        CameraScreen(
-                            viewModel = cameraViewModel,
-                            onEnsureCameraPermissions = onEnsureCameraPermissions,
-                            connectionSettings = connectionSettings,
-                            directState = directState,
-                            onOpenConnectionMethods = {
-                                connectionSheetTab = 0
-                                connectionSheetOpen = true
-                            },
-                            onConnectDirect = connectDirectTransport,
-                            onDisconnectDirect = { directBridge?.disconnect() },
-                            onToggleGpsRemoteServer = { enabled ->
-                                connectionPreferences?.setGpsRemoteServerEnabled(enabled)
-                                if (enabled) {
-                                    onEnsureCameraPermissions { cameraViewModel.startGpsRemoteServer() }
-                                } else {
-                                    cameraViewModel.stopGpsRemoteServer()
-                                }
+                    onCameraButton = { button ->
+                        when {
+                            (useDirectControl || (directState.isConnecting && !uiState.isConnected)) &&
+                                (button == CameraButton.DISCONNECT || button == CameraButton.STOP) -> {
+                                directBridge?.disconnect()
                             }
-                        )
+                            button == CameraButton.CONNECT && !uiState.isConnected && !directState.isConnected &&
+                                connectionSettings.preferredTransport != CameraTransportMode.BLE_DIRECT -> {
+                                connectDirectTransport(connectionSettings.preferredTransport)
+                            }
+                            button == CameraButton.CONNECT || button == CameraButton.WAKE_UP -> {
+                                onEnsureCameraPermissions { cameraViewModel.onCameraButton(button) }
+                            }
+                            else -> cameraViewModel.onCameraButton(button)
+                        }
+                    },
+                    onRefresh = { footageViewModel.refreshCurrentTab() },
+                    lowWindow = lowWindow
+                )
+            },
+            bottomBar = {
+                if (lowWindow == null) Column {
+                    recordingBar()
+                    HorizontalDivider(
+                        thickness = 1.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+                    )
+                    // Material 3 Expressive's navigation bar, shorter than the one before it
+                    ShortNavigationBar(containerColor = MaterialTheme.colorScheme.surfaceContainer) {
+                        MainNavTab.entries.forEach { tab ->
+                            ShortNavigationBarItem(
+                                icon = { NavTabIcon(tab) },
+                                label = { NavTabLabel(tab) },
+                                selected = currentTab == tab,
+                                onClick = { currentTab = tab }
+                            )
+                        }
                     }
                 }
-                MainNavTab.LIVE_VIEW -> {
-                    screens.SaveableStateProvider("live_view") {
-                        LiveViewScreen(
-                            cameraViewModel = cameraViewModel,
-                            liveViewViewModel = liveViewViewModel,
-                            isFullscreen = liveViewTurning.place.isFullscreen,
-                            directState = directState,
-                            aids = previewAids,
-                            onToggleGrid = toggleGrid,
-                            onZoom = zoomController::choose
-                        )
+            }
+        ) { paddingValues ->
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(paddingValues)
+            ) {
+                when (currentTab) {
+                    MainNavTab.REMOTE -> {
+                        screens.SaveableStateProvider("camera") {
+                            CameraScreen(
+                                viewModel = cameraViewModel,
+                                onEnsureCameraPermissions = onEnsureCameraPermissions,
+                                connectionSettings = connectionSettings,
+                                directState = directState,
+                                onOpenConnectionMethods = {
+                                    connectionSheetTab = 0
+                                    connectionSheetOpen = true
+                                },
+                                onConnectDirect = connectDirectTransport,
+                                onDisconnectDirect = { directBridge?.disconnect() },
+                                onToggleGpsRemoteServer = { enabled ->
+                                    connectionPreferences?.setGpsRemoteServerEnabled(enabled)
+                                    if (enabled) {
+                                        onEnsureCameraPermissions { cameraViewModel.startGpsRemoteServer() }
+                                    } else {
+                                        cameraViewModel.stopGpsRemoteServer()
+                                    }
+                                },
+                                lowWindow = lowWindow
+                            )
+                        }
                     }
-                }
-                MainNavTab.FOOTAGE -> {
-                    screens.SaveableStateProvider("footage") {
-                        FootageScreen(
-                            viewModel = footageViewModel,
-                            isSpeedMph = uiState.isSpeedMph
-                        )
+                    MainNavTab.LIVE_VIEW -> {
+                        screens.SaveableStateProvider("live_view") {
+                            LiveViewScreen(
+                                cameraViewModel = cameraViewModel,
+                                liveViewViewModel = liveViewViewModel,
+                                isFullscreen = liveViewTurning.place.isFullscreen,
+                                directState = directState,
+                                aids = previewAids,
+                                onToggleGrid = toggleGrid,
+                                onZoom = zoomController::choose,
+                                lowWindow = lowWindow
+                            )
+                        }
                     }
-                }
-                MainNavTab.SETTINGS -> {
-                    screens.SaveableStateProvider("settings") {
-                        SettingsScreen(
-                            hasWakeUpId = uiState.wakeUpId != null,
-                            wakeUpRegistration = ble.wakeUpRegistration,
-                            keepGpsActiveInBackground = uiState.keepGpsActiveInBackground,
-                            isSpeedMph = uiState.isSpeedMph,
-                            cameraSerial = savedSerialSuffix,
-                            themeMode = themeMode,
-                            dynamicColor = dynamicColor,
-                            onSetThemeMode = onSetThemeMode,
-                            onToggleDynamicColor = onToggleDynamicColor,
-                            connectionSettings = connectionSettings,
-                            serverState = server,
-                            resolvedModel = resolvedModel,
-                            onOpenConnectionMethods = { tabIndex ->
-                                connectionSheetTab = tabIndex
-                                connectionSheetOpen = true
-                            },
-                            onToggleGpsRemoteServer = { enabled ->
-                                connectionPreferences?.setGpsRemoteServerEnabled(enabled)
-                                if (enabled) {
-                                    onEnsureCameraPermissions { cameraViewModel.startGpsRemoteServer() }
-                                } else {
-                                    cameraViewModel.stopGpsRemoteServer()
-                                }
-                            },
-                            onSetUpWakeUp = { cameraViewModel.openWakeUpSetup() },
-                            onWakeUpId = { cameraViewModel.openWakeUpId() },
-                            onSaveCameraSerial = { serial ->
-                                cameraViewModel.bleManager.saveSerialSuffix(serial)
-                                savedSerialSuffix = cameraViewModel.bleManager.getSavedSerialSuffix().ifBlank { null }
-                            },
-                            onToggleBackgroundGps = { cameraViewModel.toggleKeepGpsInBackground() },
-                            onSetSpeedMph = { cameraViewModel.setSpeedMph(it) },
-                            sensors = sensors,
-                            onAddSensor = {
-                                addSensorOpen = true
-                                // Links to saved sensors too, in case Bluetooth permission came after the app started
-                                cameraViewModel.sportsSensors.start()
-                                cameraViewModel.sportsSensors.startScan()
-                            },
-                            onReconnectSensor = { cameraViewModel.sportsSensors.reconnect(it) },
-                            onRemoveSensor = { cameraViewModel.sportsSensors.remove(it) },
-                            watchCompanionState = watchCompanionState,
-                            onOpenWatchPlayStore = { watchInstaller.openPlayStoreOnWatches() },
-                            onRefreshWatchStatus = { watchInstaller.refresh() },
-                            cameraSettings = if (cameraSettingsAvailable) cameraSettingsState else null,
-                            cameraStorage = ble.details.freeSpaceBytes?.let { free ->
-                                ble.details.totalSpaceBytes?.let { total ->
-                                    CameraStatusText.storageSpace(free, total)
-                                }
-                            },
-                            cameraSettingsEnabled = !effectiveRecording,
-                            onChooseCameraSetting = cameraSettingsController::choose,
-                            onRetryCameraSettings = cameraSettingsController::load,
-                            onDismissCameraNotice = cameraSettingsController::dismissNotice,
-                            firmwarePage = resolvedModel?.let(FirmwareListing::downloadPage)
-                        )
+                    MainNavTab.FOOTAGE -> {
+                        screens.SaveableStateProvider("footage") {
+                            FootageScreen(
+                                viewModel = footageViewModel,
+                                isSpeedMph = uiState.isSpeedMph,
+                                lowWindow = lowWindow
+                            )
+                        }
+                    }
+                    MainNavTab.SETTINGS -> {
+                        screens.SaveableStateProvider("settings") {
+                            SettingsScreen(
+                                hasWakeUpId = uiState.wakeUpId != null,
+                                wakeUpRegistration = ble.wakeUpRegistration,
+                                keepGpsActiveInBackground = uiState.keepGpsActiveInBackground,
+                                isSpeedMph = uiState.isSpeedMph,
+                                cameraSerial = savedSerialSuffix,
+                                themeMode = themeMode,
+                                dynamicColor = dynamicColor,
+                                onSetThemeMode = onSetThemeMode,
+                                onToggleDynamicColor = onToggleDynamicColor,
+                                connectionSettings = connectionSettings,
+                                serverState = server,
+                                resolvedModel = resolvedModel,
+                                onOpenConnectionMethods = { tabIndex ->
+                                    connectionSheetTab = tabIndex
+                                    connectionSheetOpen = true
+                                },
+                                onToggleGpsRemoteServer = { enabled ->
+                                    connectionPreferences?.setGpsRemoteServerEnabled(enabled)
+                                    if (enabled) {
+                                        onEnsureCameraPermissions { cameraViewModel.startGpsRemoteServer() }
+                                    } else {
+                                        cameraViewModel.stopGpsRemoteServer()
+                                    }
+                                },
+                                onSetUpWakeUp = { cameraViewModel.openWakeUpSetup() },
+                                onWakeUpId = { cameraViewModel.openWakeUpId() },
+                                onSaveCameraSerial = { serial ->
+                                    cameraViewModel.bleManager.saveSerialSuffix(serial)
+                                    savedSerialSuffix = cameraViewModel.bleManager.getSavedSerialSuffix().ifBlank { null }
+                                },
+                                onToggleBackgroundGps = { cameraViewModel.toggleKeepGpsInBackground() },
+                                onSetSpeedMph = { cameraViewModel.setSpeedMph(it) },
+                                sensors = sensors,
+                                onAddSensor = {
+                                    addSensorOpen = true
+                                    // Links to saved sensors too, in case Bluetooth permission came after the app started
+                                    cameraViewModel.sportsSensors.start()
+                                    cameraViewModel.sportsSensors.startScan()
+                                },
+                                onReconnectSensor = { cameraViewModel.sportsSensors.reconnect(it) },
+                                onRemoveSensor = { cameraViewModel.sportsSensors.remove(it) },
+                                watchCompanionState = watchCompanionState,
+                                onOpenWatchPlayStore = { watchInstaller.openPlayStoreOnWatches() },
+                                onRefreshWatchStatus = { watchInstaller.refresh() },
+                                cameraSettings = if (cameraSettingsAvailable) cameraSettingsState else null,
+                                cameraStorage = ble.details.freeSpaceBytes?.let { free ->
+                                    ble.details.totalSpaceBytes?.let { total ->
+                                        CameraStatusText.storageSpace(free, total)
+                                    }
+                                },
+                                cameraSettingsEnabled = !effectiveRecording,
+                                onChooseCameraSetting = cameraSettingsController::choose,
+                                onRetryCameraSettings = cameraSettingsController::load,
+                                onDismissCameraNotice = cameraSettingsController::dismissNotice,
+                                firmwarePage = resolvedModel?.let(FirmwareListing::downloadPage),
+                                lowWindow = lowWindow
+                            )
+                        }
                     }
                 }
             }
         }
+        if (lowWindow != null) WordsThatFit(recordingBar)
     }
 
     if (addSensorOpen) {
@@ -821,7 +801,8 @@ fun Open360App(
             onSelfTimer = { seconds ->
                 selfTimerSeconds = seconds
                 aidPreferences.selfTimerSeconds = seconds
-            }
+            },
+            lowWindow = lowWindow
         )
     }
 
@@ -859,7 +840,8 @@ fun Open360App(
             },
             onSelectModelOverride = { model ->
                 connectionPreferences?.setSelectedModelOverride(model)
-            }
+            },
+            lowWindow = lowWindow
         )
     }
 
@@ -869,4 +851,22 @@ fun Open360App(
             onNotNow = onDismissPermissionDisclosure
         )
     }
+}
+
+@Composable
+private fun NavTabIcon(tab: MainNavTab) {
+    Icon(
+        imageVector = tab.icon,
+        contentDescription = null
+    )
+}
+
+@Composable
+private fun NavTabLabel(tab: MainNavTab) {
+    Text(
+        text = tab.title,
+        maxLines = 1,
+        softWrap = false,
+        overflow = TextOverflow.Ellipsis
+    )
 }

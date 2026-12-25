@@ -9,6 +9,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -22,6 +23,7 @@ import com.open360.core.model.Insta360CameraModel
 import com.open360.core.ui.Insta360Icons
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
@@ -34,6 +36,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
@@ -83,6 +86,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.open360.core.ble.BleCameraState
 import com.open360.core.ble.CameraMode
+import com.open360.ui.LowWindow
 import com.open360.ui.theme.EaseOutCubic
 import com.open360.ui.theme.TabularFigures
 import com.open360.ui.theme.rememberRecordingPulseAlpha
@@ -93,6 +97,7 @@ import com.open360.ui.theme.statusColors
  * Persistent top camera status bar rendered across every main tab. Displays the active or saved
  * camera identity, connection state, quick link/refresh controls, and a live telemetry strip
  * for battery life, Action Pod status, storage space, time/photos left, and hardware warnings.
+ * In a [lowWindow] it is all in one row, whose identity and chips scroll together.
  */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -113,7 +118,8 @@ fun CameraStatusTopBar(
     resolvedModel: Insta360CameraModel? = null,
     transportMode: CameraTransportMode = CameraTransportMode.BLE_DIRECT,
     directState: DirectConnectionState = DirectConnectionState(),
-    onOpenConnectionMethods: (() -> Unit)? = null
+    onOpenConnectionMethods: (() -> Unit)? = null,
+    lowWindow: LowWindow? = null
 ) {
     val reducedMotion = rememberReducedMotion()
     val details = ble.details
@@ -137,8 +143,278 @@ fun CameraStatusTopBar(
     val showTelemetryRow = effectiveReady &&
         (hasTelemetry || effectiveSubModes != null || details.recordingState != null || directState.isConnected)
 
+    // The bar's parts, which its two forms only arrange in their own ways
+    val identity: @Composable (Modifier) -> Unit = { placed ->
+        Row(
+            modifier = placed
+                .clip(RoundedCornerShape(10.dp))
+                .then(
+                    if (onOpenConnectionMethods != null) {
+                        Modifier
+                            .semantics { role = Role.Button }
+                            .clickable(onClick = onOpenConnectionMethods)
+                    } else {
+                        Modifier
+                    }
+                )
+                .padding(horizontal = 4.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            TopBarStatusDot(dotState = dotState, reducedMotion = reducedMotion)
+
+            if (resolvedModel != null) {
+                Box(
+                    modifier = Modifier
+                        .size(28.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(MaterialTheme.colorScheme.surfaceContainerHighest),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Image(
+                        painter = painterResource(Insta360Icons.cameraDrawableRes(resolvedModel)),
+                        contentDescription = resolvedModel.displayName,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .size(24.dp)
+                            .padding(1.dp)
+                    )
+                }
+            }
+
+            Column(modifier = Modifier.weight(1f, fill = false)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleMediumEmphasized,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    if (onOpenConnectionMethods != null) {
+                        Icon(
+                            imageVector = Icons.Default.ExpandMore,
+                            contentDescription = "Connection methods and cameras",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+                val subtitleColor = when {
+                    isRecording -> MaterialTheme.statusColors.recording
+                    isAsleep -> MaterialTheme.statusColors.waiting
+                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                }
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.labelSmall.merge(TabularFigures),
+                    color = subtitleColor,
+                    fontWeight = if (isRecording) FontWeight.Bold else FontWeight.Normal,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+    val buttons: @Composable () -> Unit = {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            if (showRefreshAction) {
+                IconButton(onClick = onRefresh) {
+                    Icon(
+                        imageVector = Icons.Default.Refresh,
+                        contentDescription = "Refresh"
+                    )
+                }
+            }
+
+            if (cameraButton != null) {
+                when {
+                    cameraButton == CameraButton.DISCONNECT && (showRefreshAction || lowWindow != null) -> {
+                        IconButton(onClick = { onCameraButton(cameraButton) }) {
+                            Icon(
+                                imageVector = disconnectIcon(activeTransport),
+                                contentDescription = "Disconnect"
+                            )
+                        }
+                    }
+                    cameraButton == CameraButton.DISCONNECT -> {
+                        OutlinedButton(
+                            onClick = { onCameraButton(cameraButton) },
+                            shapes = ButtonDefaults.shapes(),
+                            contentPadding = ButtonDefaults.ExtraSmallContentPadding,
+                            modifier = Modifier.heightIn(min = 34.dp)
+                        ) {
+                            Icon(
+                                imageVector = disconnectIcon(activeTransport),
+                                contentDescription = null,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = "Disconnect",
+                                style = MaterialTheme.typography.labelMedium,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
+                    showQuickConnectButton && cameraButton == CameraButton.STOP -> {
+                        OutlinedButton(
+                            onClick = { onCameraButton(cameraButton) },
+                            shapes = ButtonDefaults.shapes(),
+                            contentPadding = ButtonDefaults.ExtraSmallContentPadding,
+                            modifier = Modifier.heightIn(min = 34.dp)
+                        ) {
+                            Text(
+                                text = cameraButton.label,
+                                style = MaterialTheme.typography.labelMedium,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
+                    showQuickConnectButton -> {
+                        Button(
+                            onClick = { onCameraButton(cameraButton) },
+                            shapes = ButtonDefaults.shapes(),
+                            contentPadding = ButtonDefaults.ExtraSmallContentPadding,
+                            modifier = Modifier.heightIn(min = 34.dp)
+                        ) {
+                            Text(
+                                text = cameraButton.label,
+                                style = MaterialTheme.typography.labelMedium,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+    val chips: @Composable () -> Unit = {
+        val directTransport = directState.transportMode
+        if (directState.isConnected && directTransport != null) {
+            TopBarMetricChip(
+                icon = topBarTransportIcon(directTransport),
+                text = directTransport.shortLabel
+            )
+        }
+
+        if (details.temperatureHigh) {
+            TopBarMetricChip(
+                icon = Icons.Default.Warning,
+                text = "Temp High",
+                isProblem = true
+            )
+        }
+        if (details.batteryLow) {
+            TopBarMetricChip(
+                icon = Icons.Default.Warning,
+                text = "Battery Low",
+                isProblem = true
+            )
+        }
+        if (storageProblem != null) {
+            TopBarMetricChip(
+                iconRes = Insta360Icons.icSdError,
+                text = "Storage: $storageProblem",
+                isProblem = true
+            )
+        }
+
+        val batteryPercent = effectiveBattery
+        if (batteryPercent != null) {
+            val batteryLow = batteryPercent <= CameraStatusText.LOW_BATTERY_PERCENT
+            TopBarMetricChip(
+                icon = if (effectiveCharging) Icons.Default.BatteryChargingFull else null,
+                iconRes = if (!effectiveCharging) Insta360Icons.icBattery else null,
+                text = "$batteryPercent%",
+                iconTint = if (batteryLow) {
+                    MaterialTheme.colorScheme.error
+                } else {
+                    MaterialTheme.statusColors.ready
+                },
+                isProblem = batteryLow
+            )
+        }
+
+        details.pod?.let { pod ->
+            if (pod.connected) {
+                if (!pod.isOn) {
+                    TopBarMetricChip(
+                        icon = Icons.Default.Bolt,
+                        text = "Pod Off"
+                    )
+                } else {
+                    val podBattery = pod.battery
+                    if (podBattery != null) {
+                        val podLow = CameraStatusText.podIsLow(pod)
+                        val podTint = when {
+                            podLow -> MaterialTheme.colorScheme.error
+                            podBattery.onExternalPower -> MaterialTheme.statusColors.ready
+                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                        }
+                        TopBarMetricChip(
+                            icon = if (podBattery.onExternalPower) Icons.Default.BatteryChargingFull else Icons.Default.Bolt,
+                            text = "Pod ${podBattery.levelPercent}%",
+                            iconTint = podTint,
+                            isProblem = podLow
+                        )
+                    }
+                }
+            }
+        }
+
+        val freeSpaceBytes = details.freeSpaceBytes
+        val totalSpaceBytes = details.totalSpaceBytes
+        if (storageProblem == null && freeSpaceBytes != null && totalSpaceBytes != null) {
+            TopBarMetricChip(
+                iconRes = Insta360Icons.icSdOk,
+                text = CameraStatusText.storageSpaceCompact(freeSpaceBytes, totalSpaceBytes)
+            )
+        }
+
+        if (storageProblem == null && effectiveCaptureSecondsLeft != null) {
+            if (effectiveSubModes?.isPhoto == true) {
+                TopBarMetricChip(
+                    iconRes = Insta360Icons.captureModeDrawableRes(com.open360.core.model.CaptureMode.PHOTO),
+                    text = "${CameraStatusText.photosLeft(effectiveCaptureSecondsLeft)} photos"
+                )
+            } else {
+                TopBarMetricChip(
+                    icon = Icons.Default.Schedule,
+                    text = CameraStatusText.timeLeft(effectiveCaptureSecondsLeft)
+                )
+            }
+        }
+
+        val modeEnum = effectiveSubModes?.let { CameraMode.of(it) }
+        val activeMode = CameraStatusText.recordingMode(details.recordingState)
+            ?: modeEnum?.label
+        if (activeMode != null) {
+            TopBarMetricChip(
+                iconRes = modeEnum?.let { Insta360Icons.modeDrawableRes(it) }
+                    ?: if (effectiveSubModes?.isPhoto == true) {
+                        Insta360Icons.captureModeDrawableRes(com.open360.core.model.CaptureMode.PHOTO)
+                    } else {
+                        Insta360Icons.captureModeDrawableRes(com.open360.core.model.CaptureMode.VIDEO)
+                    },
+                text = activeMode
+            )
+        }
+    }
+    val surfaceBg = MaterialTheme.colorScheme.surfaceContainer
+
     Surface(
-        color = MaterialTheme.colorScheme.surfaceContainer,
+        color = surfaceBg,
         modifier = modifier.fillMaxWidth()
     ) {
         Column(
@@ -146,334 +422,93 @@ fun CameraStatusTopBar(
                 .fillMaxWidth()
                 .statusBarsPadding()
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 10.dp)
-                    .heightIn(min = 48.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
+            if (lowWindow != null) {
                 Row(
                     modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(10.dp))
-                        .then(
-                            if (onOpenConnectionMethods != null) {
-                                Modifier
-                                    .semantics { role = Role.Button }
-                                    .clickable(onClick = onOpenConnectionMethods)
-                            } else {
-                                Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 52.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    val rowScrollState = rememberScrollState()
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(IntrinsicSize.Min)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .horizontalScroll(rowScrollState)
+                                .padding(horizontal = 12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            identity(Modifier.widthIn(max = lowWindow.nameWidth))
+                            // Fades only, as nothing under this row is to move
+                            AnimatedVisibility(
+                                visible = showTelemetryRow,
+                                enter = fadeIn(tween(if (reducedMotion) 150 else 180, easing = EaseOutCubic)),
+                                exit = fadeOut(tween(120, easing = EaseOutCubic))
+                            ) {
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    chips()
+                                }
                             }
-                        )
-                        .padding(horizontal = 4.dp, vertical = 2.dp),
+                        }
+                        ScrollFades(rowScrollState, surfaceBg)
+                    }
+                    buttons()
+                    Spacer(modifier = Modifier.width(8.dp))
+                }
+            } else {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 10.dp)
+                        .heightIn(min = 48.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    TopBarStatusDot(dotState = dotState, reducedMotion = reducedMotion)
-
-                    if (resolvedModel != null) {
-                        Box(
-                            modifier = Modifier
-                                .size(28.dp)
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(MaterialTheme.colorScheme.surfaceContainerHighest),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Image(
-                                painter = painterResource(Insta360Icons.cameraDrawableRes(resolvedModel)),
-                                contentDescription = resolvedModel.displayName,
-                                contentScale = ContentScale.Fit,
-                                modifier = Modifier
-                                    .size(24.dp)
-                                    .padding(1.dp)
-                            )
-                        }
-                    }
-
-                    Column(modifier = Modifier.weight(1f, fill = false)) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(2.dp)
-                        ) {
-                            Text(
-                                text = title,
-                                style = MaterialTheme.typography.titleMediumEmphasized,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false)
-                            )
-                            if (onOpenConnectionMethods != null) {
-                                Icon(
-                                    imageVector = Icons.Default.ExpandMore,
-                                    contentDescription = "Connection methods and cameras",
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
-                        }
-                        val subtitleColor = when {
-                            isRecording -> MaterialTheme.statusColors.recording
-                            isAsleep -> MaterialTheme.statusColors.waiting
-                            else -> MaterialTheme.colorScheme.onSurfaceVariant
-                        }
-                        Text(
-                            text = subtitle,
-                            style = MaterialTheme.typography.labelSmall.merge(TabularFigures),
-                            color = subtitleColor,
-                            fontWeight = if (isRecording) FontWeight.Bold else FontWeight.Normal,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
+                    identity(Modifier.weight(1f))
+                    buttons()
                 }
 
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                AnimatedVisibility(
+                    visible = showTelemetryRow,
+                    enter = if (reducedMotion) {
+                        fadeIn(tween(150, easing = EaseOutCubic))
+                    } else {
+                        fadeIn(tween(180, easing = EaseOutCubic)) +
+                            expandVertically(tween(200, easing = EaseOutCubic))
+                    },
+                    exit = if (reducedMotion) {
+                        fadeOut(tween(120, easing = EaseOutCubic))
+                    } else {
+                        fadeOut(tween(120, easing = EaseOutCubic)) +
+                            shrinkVertically(tween(160, easing = EaseOutCubic))
+                    }
                 ) {
-                    if (showRefreshAction) {
-                        IconButton(onClick = onRefresh) {
-                            Icon(
-                                imageVector = Icons.Default.Refresh,
-                                contentDescription = "Refresh"
-                            )
-                        }
-                    }
+                    val chipsScrollState = rememberScrollState()
 
-                    if (cameraButton != null) {
-                        when {
-                            cameraButton == CameraButton.DISCONNECT && showRefreshAction -> {
-                                IconButton(onClick = { onCameraButton(cameraButton) }) {
-                                    Icon(
-                                        imageVector = disconnectIcon(activeTransport),
-                                        contentDescription = "Disconnect"
-                                    )
-                                }
-                            }
-                            cameraButton == CameraButton.DISCONNECT -> {
-                                OutlinedButton(
-                                    onClick = { onCameraButton(cameraButton) },
-                                    shapes = ButtonDefaults.shapes(),
-                                    contentPadding = ButtonDefaults.ExtraSmallContentPadding,
-                                    modifier = Modifier.heightIn(min = 34.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = disconnectIcon(activeTransport),
-                                        contentDescription = null,
-                                        modifier = Modifier.size(15.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text(
-                                        text = "Disconnect",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        maxLines = 1,
-                                        softWrap = false
-                                    )
-                                }
-                            }
-                            showQuickConnectButton && cameraButton == CameraButton.STOP -> {
-                                OutlinedButton(
-                                    onClick = { onCameraButton(cameraButton) },
-                                    shapes = ButtonDefaults.shapes(),
-                                    contentPadding = ButtonDefaults.ExtraSmallContentPadding,
-                                    modifier = Modifier.heightIn(min = 34.dp)
-                                ) {
-                                    Text(
-                                        text = cameraButton.label,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        maxLines = 1,
-                                        softWrap = false
-                                    )
-                                }
-                            }
-                            showQuickConnectButton -> {
-                                Button(
-                                    onClick = { onCameraButton(cameraButton) },
-                                    shapes = ButtonDefaults.shapes(),
-                                    contentPadding = ButtonDefaults.ExtraSmallContentPadding,
-                                    modifier = Modifier.heightIn(min = 34.dp)
-                                ) {
-                                    Text(
-                                        text = cameraButton.label,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        maxLines = 1,
-                                        softWrap = false
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            AnimatedVisibility(
-                visible = showTelemetryRow,
-                enter = if (reducedMotion) {
-                    fadeIn(tween(150, easing = EaseOutCubic))
-                } else {
-                    fadeIn(tween(180, easing = EaseOutCubic)) +
-                        expandVertically(tween(200, easing = EaseOutCubic))
-                },
-                exit = if (reducedMotion) {
-                    fadeOut(tween(120, easing = EaseOutCubic))
-                } else {
-                    fadeOut(tween(120, easing = EaseOutCubic)) +
-                        shrinkVertically(tween(160, easing = EaseOutCubic))
-                }
-            ) {
-                val chipsScrollState = rememberScrollState()
-                val surfaceBg = MaterialTheme.colorScheme.surfaceContainer
-
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(IntrinsicSize.Min)
-                        .padding(bottom = 10.dp)
-                ) {
-                    Row(
+                    Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .horizontalScroll(chipsScrollState)
-                            .padding(horizontal = 16.dp),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                            .height(IntrinsicSize.Min)
+                            .padding(bottom = 10.dp)
                     ) {
-                        val directTransport = directState.transportMode
-                        if (directState.isConnected && directTransport != null) {
-                            TopBarMetricChip(
-                                icon = topBarTransportIcon(directTransport),
-                                text = directTransport.shortLabel
-                            )
-                        }
-
-                        if (details.temperatureHigh) {
-                            TopBarMetricChip(
-                                icon = Icons.Default.Warning,
-                                text = "Temp High",
-                                isProblem = true
-                            )
-                        }
-                        if (details.batteryLow) {
-                            TopBarMetricChip(
-                                icon = Icons.Default.Warning,
-                                text = "Battery Low",
-                                isProblem = true
-                            )
-                        }
-                        if (storageProblem != null) {
-                            TopBarMetricChip(
-                                iconRes = Insta360Icons.icSdError,
-                                text = "Storage: $storageProblem",
-                                isProblem = true
-                            )
-                        }
-
-                        val batteryPercent = effectiveBattery
-                        if (batteryPercent != null) {
-                            val batteryLow = batteryPercent <= CameraStatusText.LOW_BATTERY_PERCENT
-                            TopBarMetricChip(
-                                icon = if (effectiveCharging) Icons.Default.BatteryChargingFull else null,
-                                iconRes = if (!effectiveCharging) Insta360Icons.icBattery else null,
-                                text = "$batteryPercent%",
-                                iconTint = if (batteryLow) {
-                                    MaterialTheme.colorScheme.error
-                                } else {
-                                    MaterialTheme.statusColors.ready
-                                },
-                                isProblem = batteryLow
-                            )
-                        }
-
-                        details.pod?.let { pod ->
-                            if (pod.connected) {
-                                if (!pod.isOn) {
-                                    TopBarMetricChip(
-                                        icon = Icons.Default.Bolt,
-                                        text = "Pod Off"
-                                    )
-                                } else {
-                                    val podBattery = pod.battery
-                                    if (podBattery != null) {
-                                        val podLow = CameraStatusText.podIsLow(pod)
-                                        val podTint = when {
-                                            podLow -> MaterialTheme.colorScheme.error
-                                            podBattery.onExternalPower -> MaterialTheme.statusColors.ready
-                                            else -> MaterialTheme.colorScheme.onSurfaceVariant
-                                        }
-                                        TopBarMetricChip(
-                                            icon = if (podBattery.onExternalPower) Icons.Default.BatteryChargingFull else Icons.Default.Bolt,
-                                            text = "Pod ${podBattery.levelPercent}%",
-                                            iconTint = podTint,
-                                            isProblem = podLow
-                                        )
-                                    }
-                                }
-                            }
-                        }
-
-                        val freeSpaceBytes = details.freeSpaceBytes
-                        val totalSpaceBytes = details.totalSpaceBytes
-                        if (storageProblem == null && freeSpaceBytes != null && totalSpaceBytes != null) {
-                            TopBarMetricChip(
-                                iconRes = Insta360Icons.icSdOk,
-                                text = CameraStatusText.storageSpaceCompact(freeSpaceBytes, totalSpaceBytes)
-                            )
-                        }
-
-                        if (storageProblem == null && effectiveCaptureSecondsLeft != null) {
-                            if (effectiveSubModes?.isPhoto == true) {
-                                TopBarMetricChip(
-                                    iconRes = Insta360Icons.captureModeDrawableRes(com.open360.core.model.CaptureMode.PHOTO),
-                                    text = "${CameraStatusText.photosLeft(effectiveCaptureSecondsLeft)} photos"
-                                )
-                            } else {
-                                TopBarMetricChip(
-                                    icon = Icons.Default.Schedule,
-                                    text = CameraStatusText.timeLeft(effectiveCaptureSecondsLeft)
-                                )
-                            }
-                        }
-
-                        val modeEnum = effectiveSubModes?.let { CameraMode.of(it) }
-                        val activeMode = CameraStatusText.recordingMode(details.recordingState)
-                            ?: modeEnum?.label
-                        if (activeMode != null) {
-                            TopBarMetricChip(
-                                iconRes = modeEnum?.let { Insta360Icons.modeDrawableRes(it) }
-                                    ?: if (effectiveSubModes?.isPhoto == true) {
-                                        Insta360Icons.captureModeDrawableRes(com.open360.core.model.CaptureMode.PHOTO)
-                                    } else {
-                                        Insta360Icons.captureModeDrawableRes(com.open360.core.model.CaptureMode.VIDEO)
-                                    },
-                                text = activeMode
-                            )
-                        }
-                    }
-
-                    if (chipsScrollState.canScrollBackward) {
-                        Box(
+                        Row(
                             modifier = Modifier
-                                .align(Alignment.CenterStart)
-                                .width(20.dp)
-                                .fillMaxHeight()
-                                .background(
-                                    Brush.horizontalGradient(colors = listOf(surfaceBg, Color.Transparent))
-                                )
-                        )
-                    }
-                    if (chipsScrollState.canScrollForward) {
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.CenterEnd)
-                                .width(20.dp)
-                                .fillMaxHeight()
-                                .background(
-                                    Brush.horizontalGradient(colors = listOf(Color.Transparent, surfaceBg))
-                                )
-                        )
+                                .fillMaxWidth()
+                                .horizontalScroll(chipsScrollState)
+                                .padding(horizontal = 16.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            chips()
+                        }
+                        ScrollFades(chipsScrollState, surfaceBg)
                     }
                 }
             }
@@ -483,6 +518,33 @@ fun CameraStatusTopBar(
                 color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
             )
         }
+    }
+}
+
+/** Fades a scrolling row's ends out where it goes on. */
+@Composable
+private fun BoxScope.ScrollFades(state: ScrollState, background: Color) {
+    if (state.canScrollBackward) {
+        Box(
+            modifier = Modifier
+                .align(Alignment.CenterStart)
+                .width(20.dp)
+                .fillMaxHeight()
+                .background(
+                    Brush.horizontalGradient(colors = listOf(background, Color.Transparent))
+                )
+        )
+    }
+    if (state.canScrollForward) {
+        Box(
+            modifier = Modifier
+                .align(Alignment.CenterEnd)
+                .width(20.dp)
+                .fillMaxHeight()
+                .background(
+                    Brush.horizontalGradient(colors = listOf(Color.Transparent, background))
+                )
+        )
     }
 }
 

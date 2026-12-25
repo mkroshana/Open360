@@ -56,13 +56,16 @@ import com.open360.core.model.Insta360CameraModel
 import com.open360.core.sensors.SportsSensorsState
 import com.open360.core.watch.WatchCompanionState
 import com.open360.core.watch.WatchInstallLaunchState
+import com.open360.ui.LowWindow
 import com.open360.ui.camera.CameraStatusText
 import com.open360.ui.camera.ChoiceSettingRow
+import com.open360.ui.fitWidth
 import com.open360.ui.theme.AppThemeMode
 import com.open360.ui.theme.BlurBehindDialog
 import com.open360.ui.theme.PillSegmentOption
 import com.open360.ui.theme.PillSegmentedControl
 import com.open360.ui.theme.TabularFigures
+import com.open360.ui.underGestureBar
 import java.util.Locale
 
 /**
@@ -105,7 +108,8 @@ fun SettingsScreen(
     onRetryCameraSettings: () -> Unit = {},
     onDismissCameraNotice: () -> Unit = {},
     // Insta360's page for the camera's firmware, null for a camera it has none for
-    firmwarePage: String? = null
+    firmwarePage: String? = null,
+    lowWindow: LowWindow? = null
 ) {
     var serialDialogOpen by remember { mutableStateOf(false) }
     var aboutDialogOpen by remember { mutableStateOf(false) }
@@ -115,7 +119,9 @@ fun SettingsScreen(
         modifier = modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(vertical = 12.dp),
+            .fitWidth(lowWindow)
+            .padding(vertical = 12.dp)
+            .padding(bottom = lowWindow.underGestureBar),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
             if (cameraSettings != null) {
@@ -366,7 +372,10 @@ fun SettingsScreen(
             title = { Text("About Open360") },
             text = {
                 BlurBehindDialog()
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     Text(
                         text = "Open360 v${BuildConfig.VERSION_NAME} (${BuildConfig.DISTRIBUTION_CHANNEL.uppercase(Locale.US)})",
                         style = MaterialTheme.typography.titleSmall,
@@ -398,7 +407,10 @@ fun SettingsScreen(
             title = { Text("Privacy Policy") },
             text = {
                 BlurBehindDialog()
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     Text(
                         text = "Open360 processes GPS telemetry, Bluetooth/Wi-Fi camera connections, sports sensor readings, and downloaded media strictly on your device and camera.",
                         style = MaterialTheme.typography.bodyMedium,
@@ -440,7 +452,10 @@ fun SettingsScreen(
             title = { Text("Camera Serial Suffix") },
             text = {
                 BlurBehindDialog()
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     Text(
                         text = "Enter the 6-character code at the end of your camera's Bluetooth name (for example 8JY3HF from GO 3S 8JY3HF).",
                         style = MaterialTheme.typography.bodyMedium,

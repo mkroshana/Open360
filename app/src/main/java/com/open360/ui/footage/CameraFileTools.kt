@@ -69,11 +69,15 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.open360.core.control.CameraInfoLine
 import com.open360.core.model.CameraMediaFile
+import com.open360.ui.LowWindow
+import com.open360.ui.besideCutout
+import com.open360.ui.fitWidth
 import com.open360.ui.theme.EaseOutCubic
 import com.open360.ui.theme.TabularFigures
 import com.open360.ui.theme.middleEllipsize
 import com.open360.ui.theme.rememberPressScale
 import com.open360.ui.theme.rememberReducedMotion
+import com.open360.ui.underGestureBar
 
 /**
  * The Camera tab's files: a tools row (filter, select), the list, and while selecting a bar with
@@ -100,7 +104,8 @@ internal fun CameraFileList(
     onDownloadSelected: () -> Unit,
     onRequestDelete: (List<CameraMediaFile>) -> Unit,
     onDetails: (CameraMediaFile) -> Unit,
-    loadThumbnail: suspend (CameraMediaFile) -> Bitmap?
+    loadThumbnail: suspend (CameraMediaFile) -> Bitmap?,
+    lowWindow: LowWindow? = null
 ) {
     val shown = remember(files, filter) { CameraFileActions.shown(files, filter) }
     val reducedMotion = rememberReducedMotion()
@@ -123,7 +128,8 @@ internal fun CameraFileList(
             onFilterChange = onFilterChange,
             onStartSelecting = { onStartSelecting(null) },
             onSelectAll = onSelectAll,
-            onStopSelecting = onStopSelecting
+            onStopSelecting = onStopSelecting,
+            modifier = Modifier.fitWidth(lowWindow, FILES_WIDTH)
         )
 
         Box(
@@ -154,7 +160,13 @@ internal fun CameraFileList(
                     state = listState,
                     modifier = Modifier.fillMaxSize(),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
-                    contentPadding = PaddingValues(start = 16.dp, top = 8.dp, end = 16.dp, bottom = 16.dp)
+                    contentPadding = PaddingValues(
+                        start = 16.dp,
+                        top = 8.dp,
+                        end = 16.dp,
+                        // The bar for the selected files is over the gesture bar while it is there
+                        bottom = 16.dp + if (isSelecting) 0.dp else lowWindow.underGestureBar
+                    )
                 ) {
                     items(shown, key = { it.fileUrl }) { file ->
                         val progress = downloadProgressMap[file.name]
@@ -186,7 +198,8 @@ internal fun CameraFileList(
                             onToggleSelected = { onToggle(file) },
                             onLongPress = { onStartSelecting(file) },
                             onDetails = { onDetails(file) },
-                            loadThumbnail = loadThumbnail
+                            loadThumbnail = loadThumbnail,
+                            lowWindow = lowWindow
                         )
                     }
                 }
@@ -232,7 +245,8 @@ internal fun CameraFileList(
                 canDownload = CameraFileActions.toDownload(files, selected).isNotEmpty(),
                 canDelete = selectedFiles.isNotEmpty() && !isDeleting,
                 onDownload = onDownloadSelected,
-                onDelete = { onRequestDelete(selectedFiles) }
+                onDelete = { onRequestDelete(selectedFiles) },
+                lowWindow = lowWindow
             )
         }
     }
@@ -250,13 +264,14 @@ private fun CameraFileToolsRow(
     onFilterChange: (CameraFileFilter) -> Unit,
     onStartSelecting: () -> Unit,
     onSelectAll: () -> Unit,
-    onStopSelecting: () -> Unit
+    onStopSelecting: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     Crossfade(
         targetState = isSelecting,
         animationSpec = tween(120, easing = EaseOutCubic),
         label = "cameraToolsRow",
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .height(52.dp)
     ) { selecting ->
@@ -335,13 +350,16 @@ private fun CameraSelectionBar(
     canDownload: Boolean,
     canDelete: Boolean,
     onDownload: () -> Unit,
-    onDelete: () -> Unit
+    onDelete: () -> Unit,
+    lowWindow: LowWindow?
 ) {
     Surface(color = MaterialTheme.colorScheme.surfaceContainer) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 10.dp),
+                .fitWidth(lowWindow, FILES_WIDTH)
+                .padding(horizontal = 16.dp, vertical = 10.dp)
+                .padding(bottom = lowWindow.underGestureBar),
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             FilledTonalButton(
@@ -413,7 +431,8 @@ internal fun CameraFileDetailsSheet(
     lines: List<CameraInfoLine>?,
     isDeleting: Boolean,
     onDelete: () -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    lowWindow: LowWindow? = null
 ) {
     val sheetState = rememberBottomSheetState(
         initialValue = SheetValue.Hidden,
@@ -421,6 +440,7 @@ internal fun CameraFileDetailsSheet(
     )
     ModalBottomSheet(
         onDismissRequest = onDismiss,
+        modifier = Modifier.besideCutout(lowWindow),
         sheetState = sheetState,
         containerColor = MaterialTheme.colorScheme.surfaceContainerLow
     ) {
@@ -448,6 +468,7 @@ internal fun CameraFileDetailsSheet(
 
             Box(
                 modifier = Modifier
+                    .weight(1f, fill = false)
                     .fillMaxWidth()
                     .heightIn(min = 140.dp)
                     .padding(vertical = 12.dp),

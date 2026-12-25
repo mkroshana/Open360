@@ -149,7 +149,7 @@ fun AddSensorDialog(
         title = { Text("Add a Sensor") },
         text = {
             BlurBehindDialog()
-            Column {
+            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
                 Text(
                     text = "Switch the sensor on. On a Pixel Watch, open Connected Fitness in the watch's quick settings and tap Connect, so it shares your heart rate.",
                     style = MaterialTheme.typography.bodyMedium,

@@ -14,15 +14,20 @@ import androidx.core.content.FileProvider
 import androidx.core.net.toUri
 import java.io.File
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.rememberScrollableState
+import androidx.compose.foundation.gestures.scrollable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -74,6 +79,8 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.TopAppBarState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -86,13 +93,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.semantics
@@ -106,6 +117,9 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import com.open360.core.model.CameraMediaFile
 import com.open360.core.network.CameraWifiStatus
+import com.open360.ui.LowWindow
+import com.open360.ui.fitWidth
+import com.open360.ui.scrollIfLow
 import com.open360.ui.theme.BlurBehindDialog
 import com.open360.ui.theme.EaseOutCubic
 import com.open360.ui.theme.PillSegmentOption
@@ -116,6 +130,8 @@ import com.open360.ui.theme.middleEllipsize
 import com.open360.ui.theme.pluralize
 import com.open360.ui.theme.rememberPressScale
 import com.open360.ui.theme.rememberReducedMotion
+import com.open360.ui.underGestureBar
+import kotlin.math.roundToInt
 
 /**
  * Camera, Downloaded and USB as a recessed capsule segmented control, matching Video/Photo on the
@@ -150,7 +166,8 @@ fun FootageTabSegmentedControl(
 fun FootageScreen(
     viewModel: FootageViewModel,
     modifier: Modifier = Modifier,
-    isSpeedMph: Boolean = false
+    isSpeedMph: Boolean = false,
+    lowWindow: LowWindow? = null
 ) {
     val uiState by viewModel.uiState.collectAsState()
     val context = LocalContext.current
@@ -186,81 +203,109 @@ fun FootageScreen(
         }
     }
 
-    Column(modifier = modifier.fillMaxSize()) {
-        FootageTabSegmentedControl(
-            currentTab = uiState.currentTab,
-            onTabSelected = { viewModel.selectTab(it) },
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
-        )
+    val bannerError = uiState.errorMessage?.takeIf {
+        uiState.currentTab != FootageTab.CAMERA || uiState.cameraFiles.isNotEmpty()
+    }
 
-        val bannerError = uiState.errorMessage?.takeIf {
-            uiState.currentTab != FootageTab.CAMERA || uiState.cameraFiles.isNotEmpty()
-        }
-        if (bannerError != null) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 4.dp)
-                    .clip(MaterialTheme.shapes.large)
-                    .background(MaterialTheme.colorScheme.errorContainer)
-                    .padding(start = 12.dp, top = 6.dp, end = 4.dp, bottom = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Default.ErrorOutline,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onErrorContainer,
-                    modifier = Modifier.size(18.dp)
-                )
-                Text(
-                    text = bannerError,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onErrorContainer,
-                    modifier = Modifier.weight(1f)
-                )
-                IconButton(onClick = { viewModel.clearError() }, modifier = Modifier.size(32.dp)) {
+    // In a low window what stands above a list gives way to it while it is scrolled down, and is back
+    // with the first scroll up, for another list, and when it has something to say
+    val aboveList = TopAppBarDefaults.enterAlwaysScrollBehavior(
+        state = remember(lowWindow != null, uiState.currentTab, uiState.cameraFilter, bannerError, uiState.notice) {
+            TopAppBarState(-Float.MAX_VALUE, 0f, 0f)
+        },
+        snapAnimationSpec = if (rememberReducedMotion()) snap() else tween(200, easing = EaseOutCubic)
+    )
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .then(if (lowWindow != null) Modifier.nestedScroll(aboveList.nestedScrollConnection) else Modifier)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(if (lowWindow != null) Modifier.givesWay(aboveList.state) else Modifier)
+                .fitWidth(lowWindow, FILES_WIDTH)
+        ) {
+            FootageTabSegmentedControl(
+                currentTab = uiState.currentTab,
+                onTabSelected = { viewModel.selectTab(it) },
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+            )
+
+            if (bannerError != null) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp)
+                        .clip(MaterialTheme.shapes.large)
+                        .background(MaterialTheme.colorScheme.errorContainer)
+                        .padding(start = 12.dp, top = 6.dp, end = 4.dp, bottom = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     Icon(
-                        imageVector = Icons.Default.Close,
-                        contentDescription = "Dismiss error",
+                        imageVector = Icons.Default.ErrorOutline,
+                        contentDescription = null,
                         tint = MaterialTheme.colorScheme.onErrorContainer,
-                        modifier = Modifier.size(16.dp)
+                        modifier = Modifier.size(18.dp)
                     )
+                    Text(
+                        text = bannerError,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier.weight(1f)
+                    )
+                    IconButton(onClick = { viewModel.clearError() }, modifier = Modifier.size(32.dp)) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "Dismiss error",
+                            tint = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
                 }
             }
-        }
 
-        uiState.notice?.let { notice ->
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 4.dp)
-                    .clip(MaterialTheme.shapes.large)
-                    .background(MaterialTheme.colorScheme.secondaryContainer)
-                    .padding(start = 12.dp, top = 6.dp, end = 4.dp, bottom = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Icon(
-                    imageVector = if (notice.startsWith("Deleted")) Icons.Default.Check else Icons.Outlined.Info,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSecondaryContainer,
-                    modifier = Modifier.size(18.dp)
-                )
-                Text(
-                    text = notice,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSecondaryContainer,
-                    modifier = Modifier.weight(1f)
-                )
-                IconButton(onClick = { viewModel.dismissNotice() }, modifier = Modifier.size(32.dp)) {
+            uiState.notice?.let { notice ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp)
+                        .clip(MaterialTheme.shapes.large)
+                        .background(MaterialTheme.colorScheme.secondaryContainer)
+                        .padding(start = 12.dp, top = 6.dp, end = 4.dp, bottom = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     Icon(
-                        imageVector = Icons.Default.Close,
-                        contentDescription = "Dismiss message",
+                        imageVector = if (notice.startsWith("Deleted")) Icons.Default.Check else Icons.Outlined.Info,
+                        contentDescription = null,
                         tint = MaterialTheme.colorScheme.onSecondaryContainer,
-                        modifier = Modifier.size(16.dp)
+                        modifier = Modifier.size(18.dp)
                     )
+                    Text(
+                        text = notice,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        modifier = Modifier.weight(1f)
+                    )
+                    IconButton(onClick = { viewModel.dismissNotice() }, modifier = Modifier.size(32.dp)) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "Dismiss message",
+                            tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
                 }
+            }
+
+            if (uiState.currentTab == FootageTab.USB) {
+                UsbFolderCard(
+                    selectedUri = uiState.usbTreeUri,
+                    onPickFolder = { safFolderLauncher.launch(null) }
+                )
             }
         }
 
@@ -299,7 +344,8 @@ fun FootageScreen(
                     onDownloadSelected = viewModel::downloadSelected,
                     onRequestDelete = { pendingCameraDelete = it },
                     onDetails = viewModel::showDetails,
-                    loadThumbnail = viewModel::cameraThumbnail
+                    loadThumbnail = viewModel::cameraThumbnail,
+                    lowWindow = lowWindow
                 )
 
                 FootageTab.DOWNLOADED -> DownloadedTabContent(
@@ -308,7 +354,8 @@ fun FootageScreen(
                     onPlay = { viewModel.playFile(it) },
                     onShare = { shareMedia(context, it) },
                     onDelete = { pendingDeleteFile = it },
-                    loadThumbnail = viewModel::localThumbnail
+                    loadThumbnail = viewModel::localThumbnail,
+                    lowWindow = lowWindow
                 )
 
                 FootageTab.USB -> UsbTabContent(
@@ -317,11 +364,11 @@ fun FootageScreen(
                     isLoading = uiState.isLoading,
                     downloadProgressMap = uiState.downloadProgressMap,
                     isSpeedMph = isSpeedMph,
-                    onPickFolder = { safFolderLauncher.launch(null) },
                     onPlay = { viewModel.playFile(it) },
                     onImport = { viewModel.importUsbFile(it) },
                     onCancelTransfer = { viewModel.cancelTransfer(it.name) },
-                    loadThumbnail = viewModel::localThumbnail
+                    loadThumbnail = viewModel::localThumbnail,
+                    lowWindow = lowWindow
                 )
             }
 
@@ -341,7 +388,8 @@ fun FootageScreen(
             lines = uiState.detailLines,
             isDeleting = uiState.isDeleting,
             onDelete = { pendingCameraDelete = listOf(detailsFile) },
-            onDismiss = { viewModel.closeDetails() }
+            onDismiss = { viewModel.closeDetails() },
+            lowWindow = lowWindow
         )
     }
 
@@ -352,7 +400,10 @@ fun FootageScreen(
             title = { Text("Delete From Camera?") },
             text = {
                 BlurBehindDialog()
-                Text(CameraFileActions.deleteQuestion(filesToDelete))
+                Text(
+                    text = CameraFileActions.deleteQuestion(filesToDelete),
+                    modifier = Modifier.verticalScroll(rememberScrollState())
+                )
             },
             confirmButton = {
                 TextButton(
@@ -431,18 +482,23 @@ private fun CameraWifiTabContent(
     onDownloadSelected: () -> Unit,
     onRequestDelete: (List<CameraMediaFile>) -> Unit,
     onDetails: (CameraMediaFile) -> Unit,
-    loadThumbnail: suspend (CameraMediaFile) -> Bitmap?
+    loadThumbnail: suspend (CameraMediaFile) -> Bitmap?,
+    lowWindow: LowWindow?
 ) {
     if (wifiStatus == CameraWifiStatus.CONNECTING && files.isEmpty()) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
+                .scrollIfLow(lowWindow, rememberScrollState())
+                .fitWidth(lowWindow)
                 .padding(24.dp),
             contentAlignment = Alignment.Center
         ) {
             SurfaceCard {
                 Column(
-                    modifier = Modifier.padding(24.dp),
+                    modifier = Modifier
+                        .fitWidth(lowWindow)
+                        .padding(24.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     LoadingIndicator(modifier = Modifier.size(48.dp))
@@ -497,7 +553,9 @@ private fun CameraWifiTabContent(
             modifier = Modifier
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                .padding(20.dp),
+                .fitWidth(lowWindow)
+                .padding(20.dp)
+                .padding(bottom = lowWindow.underGestureBar),
             verticalArrangement = Arrangement.Center,
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
@@ -614,6 +672,7 @@ private fun CameraWifiTabContent(
         Box(
             modifier = Modifier
                 .fillMaxSize()
+                .scrollIfLow(lowWindow, rememberScrollState())
                 .padding(32.dp),
             contentAlignment = Alignment.Center
         ) {
@@ -665,7 +724,8 @@ private fun CameraWifiTabContent(
         onDownloadSelected = onDownloadSelected,
         onRequestDelete = onRequestDelete,
         onDetails = onDetails,
-        loadThumbnail = loadThumbnail
+        loadThumbnail = loadThumbnail,
+        lowWindow = lowWindow
     )
 }
 
@@ -676,12 +736,14 @@ private fun DownloadedTabContent(
     onPlay: (CameraMediaFile) -> Unit,
     onShare: (CameraMediaFile) -> Unit,
     onDelete: (CameraMediaFile) -> Unit,
-    loadThumbnail: suspend (CameraMediaFile) -> Bitmap?
+    loadThumbnail: suspend (CameraMediaFile) -> Bitmap?,
+    lowWindow: LowWindow?
 ) {
     if (files.isEmpty()) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
+                .scrollIfLow(lowWindow, rememberScrollState())
                 .padding(32.dp),
             contentAlignment = Alignment.Center
         ) {
@@ -716,7 +778,7 @@ private fun DownloadedTabContent(
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         verticalArrangement = Arrangement.spacedBy(12.dp),
-        contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp)
+        contentPadding = PaddingValues(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 16.dp + lowWindow.underGestureBar)
     ) {
         items(files, key = { it.fileUrl }) { file ->
             MediaFileCard(
@@ -726,7 +788,8 @@ private fun DownloadedTabContent(
                 onPrimaryAction = { onPlay(file) },
                 onShare = { onShare(file) },
                 onDelete = { onDelete(file) },
-                loadThumbnail = loadThumbnail
+                loadThumbnail = loadThumbnail,
+                lowWindow = lowWindow
             )
         }
     }
@@ -741,60 +804,13 @@ private fun UsbTabContent(
     isLoading: Boolean,
     downloadProgressMap: Map<String, Float>,
     isSpeedMph: Boolean,
-    onPickFolder: () -> Unit,
     onPlay: (CameraMediaFile) -> Unit,
     onImport: (CameraMediaFile) -> Unit,
     onCancelTransfer: (CameraMediaFile) -> Unit,
-    loadThumbnail: suspend (CameraMediaFile) -> Bitmap?
+    loadThumbnail: suspend (CameraMediaFile) -> Bitmap?,
+    lowWindow: LowWindow?
 ) {
     Column(modifier = Modifier.fillMaxSize()) {
-        SurfaceCard(
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(16.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .padding(end = 12.dp)
-                ) {
-                    Text(
-                        text = "USB-C Drive or Local Folder",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        text = if (selectedUri != null) {
-                            "Folder Selected"
-                        } else {
-                            "Pick USB-C camera storage (DCIM/Camera01) or any local folder (e.g. DCIM/Insta360Download)"
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-
-                Button(onClick = onPickFolder, shapes = ButtonDefaults.shapes()) {
-                    Icon(
-                        imageVector = Icons.Default.FolderOpen,
-                        contentDescription = "Open Folder",
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = if (selectedUri != null) "Change" else "Select",
-                        maxLines = 1,
-                        softWrap = false
-                    )
-                }
-            }
-        }
-
         if (isLoading) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 LoadingIndicator()
@@ -806,6 +822,7 @@ private fun UsbTabContent(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
+                    .scrollIfLow(lowWindow, rememberScrollState())
                     .padding(32.dp),
                 contentAlignment = Alignment.Center
             ) {
@@ -842,6 +859,7 @@ private fun UsbTabContent(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
+                    .scrollIfLow(lowWindow, rememberScrollState())
                     .padding(32.dp),
                 contentAlignment = Alignment.Center
             ) {
@@ -876,7 +894,7 @@ private fun UsbTabContent(
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
             verticalArrangement = Arrangement.spacedBy(12.dp),
-            contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp)
+            contentPadding = PaddingValues(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 16.dp + lowWindow.underGestureBar)
         ) {
             items(files, key = { it.fileUrl }) { file ->
                 val progress = downloadProgressMap[file.name]
@@ -895,12 +913,82 @@ private fun UsbTabContent(
                     onSecondaryAction = {
                         if (progress != null) onCancelTransfer(file) else onImport(file)
                     },
-                    loadThumbnail = loadThumbnail
+                    loadThumbnail = loadThumbnail,
+                    lowWindow = lowWindow
                 )
             }
         }
     }
 }
+
+/** The folder whose files the USB part lists, and the button that picks it. */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun UsbFolderCard(selectedUri: Uri?, onPickFolder: () -> Unit) {
+    SurfaceCard(
+        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(end = 12.dp)
+            ) {
+                Text(
+                    text = "USB-C Drive or Local Folder",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = if (selectedUri != null) {
+                        "Folder Selected"
+                    } else {
+                        "Pick USB-C camera storage (DCIM/Camera01) or any local folder (e.g. DCIM/Insta360Download)"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            Button(onClick = onPickFolder, shapes = ButtonDefaults.shapes()) {
+                Icon(
+                    imageVector = Icons.Default.FolderOpen,
+                    contentDescription = "Open Folder",
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = if (selectedUri != null) "Change" else "Select",
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
+        }
+    }
+}
+
+/** How wide the files get in a low window: a card's name, details and buttons fill that on one line. */
+internal val FILES_WIDTH = 672.dp
+
+/**
+ * As high as what is in it less what [state] has scrolled away, which goes from the top. A finger on it
+ * scrolls it too, as with large words it may leave the list no room for one.
+ */
+@Composable
+private fun Modifier.givesWay(state: TopAppBarState): Modifier = clipToBounds()
+    .scrollable(rememberScrollableState { 0f }, Orientation.Vertical)
+    .layout { measurable, constraints ->
+        val placeable = measurable.measure(constraints)
+        state.heightOffsetLimit = -placeable.height.toFloat()
+        val height = (placeable.height + state.heightOffset).roundToInt().coerceAtLeast(0)
+        layout(placeable.width, height) { placeable.place(0, height - placeable.height) }
+    }
 
 // LoadingIndicator, LinearWavyProgressIndicator
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
@@ -923,7 +1011,8 @@ internal fun MediaFileCard(
     onToggleSelected: (() -> Unit)? = null,
     onLongPress: (() -> Unit)? = null,
     onDetails: (() -> Unit)? = null,
-    loadThumbnail: (suspend (CameraMediaFile) -> Bitmap?)? = null
+    loadThumbnail: (suspend (CameraMediaFile) -> Bitmap?)? = null,
+    lowWindow: LowWindow? = null
 ) {
     val cardInteraction = remember { MutableInteractionSource() }
     val cardScale by rememberPressScale(cardInteraction, targetScale = 0.985f)
@@ -953,7 +1042,80 @@ internal fun MediaFileCard(
             }
         else -> Modifier
     }
-    SurfaceCard(modifier = cardModifier) {
+
+    // Compact action buttons, under the file's details or, where there is room, beside them
+    val buttonsBeside = lowWindow?.fileButtonsBeside(LocalDensity.current.fontScale) == true
+    val buttons: @Composable () -> Unit = {
+        if (onShare != null) {
+            IconButton(
+                onClick = onShare,
+                modifier = Modifier.size(40.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Share,
+                    contentDescription = "Share",
+                    modifier = Modifier.size(18.dp),
+                    tint = MaterialTheme.colorScheme.primary
+                )
+            }
+            Spacer(modifier = Modifier.width(6.dp))
+        }
+
+        if (secondaryActionLabel != null && onSecondaryAction != null) {
+            OutlinedButton(
+                onClick = onSecondaryAction,
+                enabled = secondaryActionEnabled && !isSelecting,
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                modifier = Modifier.heightIn(min = 40.dp),
+                shapes = ButtonDefaults.shapes()
+            ) {
+                val secondaryIcon = when {
+                    downloadProgress != null || isQueued -> Icons.Default.Close
+                    !secondaryActionEnabled && file.isImported -> Icons.Default.Check
+                    else -> Icons.Default.Download
+                }
+                Icon(
+                    imageVector = secondaryIcon,
+                    contentDescription = secondaryActionLabel,
+                    modifier = Modifier.size(15.dp)
+                )
+                Spacer(modifier = Modifier.width(4.dp))
+                Text(
+                    text = secondaryActionLabel,
+                    style = MaterialTheme.typography.labelMedium,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Spacer(modifier = Modifier.width(8.dp))
+        }
+
+        FilledTonalButton(
+            onClick = onPrimaryAction,
+            enabled = !isSelecting,
+            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+            modifier = Modifier.heightIn(min = 40.dp),
+            shapes = ButtonDefaults.shapes()
+        ) {
+            Icon(
+                imageVector = if (file.isVideo) Icons.Default.PlayArrow else Icons.Default.Visibility,
+                contentDescription = primaryActionLabel,
+                modifier = Modifier.size(16.dp)
+            )
+            Spacer(modifier = Modifier.width(4.dp))
+            Text(
+                text = primaryActionLabel,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+
+    SurfaceCard(modifier = Modifier.fitWidth(lowWindow, FILES_WIDTH - 32.dp).then(cardModifier)) {
         Column(modifier = Modifier.padding(16.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1019,6 +1181,11 @@ internal fun MediaFileCard(
                     }
                 }
 
+                if (buttonsBeside) {
+                    Spacer(modifier = Modifier.width(8.dp))
+                    buttons()
+                }
+
                 if (isSelecting) {
                     SelectionMark(isSelected)
                 } else if (onDetails != null) {
@@ -1065,80 +1232,14 @@ internal fun MediaFileCard(
                 )
             }
 
-            Spacer(modifier = Modifier.height(10.dp))
-
-            // Compact Action Buttons
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                if (onShare != null) {
-                    IconButton(
-                        onClick = onShare,
-                        modifier = Modifier.size(40.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Share,
-                            contentDescription = "Share",
-                            modifier = Modifier.size(18.dp),
-                            tint = MaterialTheme.colorScheme.primary
-                        )
-                    }
-                    Spacer(modifier = Modifier.width(6.dp))
-                }
-
-                if (secondaryActionLabel != null && onSecondaryAction != null) {
-                    OutlinedButton(
-                        onClick = onSecondaryAction,
-                        enabled = secondaryActionEnabled && !isSelecting,
-                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                        modifier = Modifier.heightIn(min = 40.dp),
-                        shapes = ButtonDefaults.shapes()
-                    ) {
-                        val secondaryIcon = when {
-                            downloadProgress != null || isQueued -> Icons.Default.Close
-                            !secondaryActionEnabled && file.isImported -> Icons.Default.Check
-                            else -> Icons.Default.Download
-                        }
-                        Icon(
-                            imageVector = secondaryIcon,
-                            contentDescription = secondaryActionLabel,
-                            modifier = Modifier.size(15.dp)
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(
-                            text = secondaryActionLabel,
-                            style = MaterialTheme.typography.labelMedium,
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    Spacer(modifier = Modifier.width(8.dp))
-                }
-
-                FilledTonalButton(
-                    onClick = onPrimaryAction,
-                    enabled = !isSelecting,
-                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                    modifier = Modifier.heightIn(min = 40.dp),
-                    shapes = ButtonDefaults.shapes()
+            if (!buttonsBeside) {
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(
-                        imageVector = if (file.isVideo) Icons.Default.PlayArrow else Icons.Default.Visibility,
-                        contentDescription = primaryActionLabel,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text(
-                        text = primaryActionLabel,
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    buttons()
                 }
             }
         }

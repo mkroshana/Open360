@@ -57,17 +57,20 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import android.view.Surface
 import com.open360.core.ble.BleConnectionStatus
 import com.open360.core.connection.DirectConnectionState
+import com.open360.ui.LowWindow
 import com.open360.ui.camera.CameraViewModel
 import com.open360.ui.theme.EaseOutCubic
 import com.open360.ui.theme.TabularFigures
 import com.open360.ui.theme.rememberPressScale
 import com.open360.ui.theme.rememberReducedMotion
+import com.open360.ui.underGestureBar
 
 /**
  * Dedicated Live View tab hosting the camera Wi-Fi video viewfinder and a compact stream toolbar;
@@ -83,7 +86,8 @@ fun LiveViewScreen(
     directState: DirectConnectionState = DirectConnectionState(),
     aids: PreviewAidsUi = PreviewAidsUi(),
     onToggleGrid: () -> Unit = {},
-    onZoom: (Int) -> Unit = {}
+    onZoom: (Int) -> Unit = {},
+    lowWindow: LowWindow? = null
 ) {
     val cameraState by cameraViewModel.uiState.collectAsState()
     val liveState by liveViewViewModel.uiState.collectAsState()
@@ -108,12 +112,15 @@ fun LiveViewScreen(
     }
     // The mode's shooting settings when the camera has given them, else what the stream is doing
     val toolbarSummary = aids.settingsLine ?: streamSummary
+    // Under the picture in a low window the toolbar is one row
+    val aidsInFirstRow = lowWindow != null && isStreamingOrConnecting && !canSelectResolution
 
-    if (isLandscape && isStreamingOrConnecting) {
+    if (isLandscape && isStreamingOrConnecting && lowWindow?.toolbarBeside != false) {
         Row(
             modifier = modifier
                 .fillMaxSize()
-                .padding(horizontal = 16.dp, vertical = 10.dp),
+                .padding(horizontal = 16.dp, vertical = 10.dp)
+                .padding(bottom = lowWindow.underGestureBar),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -128,6 +135,7 @@ fun LiveViewScreen(
                 onSurfaceAvailable = { liveViewViewModel.attachSurface(it) },
                 onSurfaceDestroyed = { liveViewViewModel.detachSurface(it) },
                 aids = aids,
+                lowWindow = lowWindow,
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxHeight()
@@ -175,8 +183,9 @@ fun LiveViewScreen(
         Column(
             modifier = modifier
                 .fillMaxSize()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+                .padding(horizontal = 16.dp, vertical = if (lowWindow == null) 12.dp else 8.dp)
+                .padding(bottom = lowWindow.underGestureBar),
+            verticalArrangement = Arrangement.spacedBy(if (lowWindow == null) 12.dp else 8.dp)
         ) {
             LiveViewViewport(
                 liveState = liveState,
@@ -189,6 +198,7 @@ fun LiveViewScreen(
                 onSurfaceAvailable = { liveViewViewModel.attachSurface(it) },
                 onSurfaceDestroyed = { liveViewViewModel.detachSurface(it) },
                 aids = aids,
+                lowWindow = lowWindow,
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
@@ -204,7 +214,7 @@ fun LiveViewScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                            .padding(horizontal = if (aidsInFirstRow) 8.dp else 12.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
@@ -213,6 +223,16 @@ fun LiveViewScreen(
                                 PreviewResolutionSelector(
                                     selected = liveState.resolution,
                                     onSelect = { liveViewViewModel.selectResolution(it) }
+                                )
+                            } else if (aidsInFirstRow) {
+                                PreviewAidsRow(
+                                    aids = aids,
+                                    onToggleGrid = onToggleGrid,
+                                    onZoom = onZoom,
+                                    summary = toolbarSummary.takeIf {
+                                        aids.zoom == null ||
+                                            lowWindow?.summaryBesideZoom(LocalDensity.current.fontScale) == true
+                                    }
                                 )
                             } else {
                                 Text(
@@ -253,7 +273,7 @@ fun LiveViewScreen(
                             }
                         }
                     }
-                    if (isStreamingOrConnecting) {
+                    if (isStreamingOrConnecting && !aidsInFirstRow) {
                         PreviewAidsRow(
                             aids = aids,
                             onToggleGrid = onToggleGrid,
@@ -322,8 +342,11 @@ private fun LiveViewViewport(
     onSurfaceAvailable: (Surface) -> Unit,
     onSurfaceDestroyed: (Surface) -> Unit,
     aids: PreviewAidsUi,
+    lowWindow: LowWindow?,
     modifier: Modifier = Modifier
 ) {
+    // Without its picture and with less around it, so that all of it is in sight
+    val tight = lowWindow?.isTight(LocalDensity.current.fontScale) == true
     Box(
         modifier = modifier,
         contentAlignment = Alignment.Center
@@ -371,12 +394,13 @@ private fun LiveViewViewport(
                         ) {
                             Column(
                                 horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(if (tight) 8.dp else 12.dp),
+                                // Where a low window has no room for all of it, its lower end, with the button, shows first
                                 modifier = Modifier
-                                    .verticalScroll(rememberScrollState())
-                                    .padding(28.dp)
+                                    .verticalScroll(rememberScrollState(), reverseScrolling = lowWindow != null)
+                                    .padding(if (tight) 12.dp else 28.dp)
                             ) {
-                                Box(
+                                if (!tight) Box(
                                     modifier = Modifier
                                         .size(56.dp)
                                         .clip(CircleShape)
@@ -505,13 +529,19 @@ private fun LiveViewViewport(
                             Column(
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.spacedBy(14.dp),
-                                modifier = Modifier.padding(28.dp)
+                                modifier = Modifier.padding(if (tight) 12.dp else 28.dp)
                             ) {
                                 Text(
                                     text = liveState.errorMessage ?: "Unable to start Live View.",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurface,
-                                    textAlign = TextAlign.Center
+                                    textAlign = TextAlign.Center,
+                                    // Scrolls where a low window has no room for all of it, so that the buttons stay in sight
+                                    modifier = if (lowWindow == null) {
+                                        Modifier
+                                    } else {
+                                        Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())
+                                    }
                                 )
                                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                     Button(

@@ -39,6 +39,8 @@ import androidx.compose.ui.unit.dp
 import com.open360.core.control.SelfTimer
 import com.open360.core.control.ShootingSetting
 import com.open360.core.control.ShootingSettingsState
+import com.open360.ui.LowWindow
+import com.open360.ui.besideCutout
 
 /**
  * The camera's shooting settings for one capture mode (resolution, frame rate, field of view and
@@ -55,7 +57,8 @@ fun ShootingSettingsSheet(
     onDismissNotice: () -> Unit,
     onDismiss: () -> Unit,
     selfTimerSeconds: Int? = null,
-    onSelfTimer: (Int) -> Unit = {}
+    onSelfTimer: (Int) -> Unit = {},
+    lowWindow: LowWindow? = null
 ) {
     val sheetState = rememberBottomSheetState(
         initialValue = SheetValue.Hidden,
@@ -73,6 +76,7 @@ fun ShootingSettingsSheet(
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
+        modifier = Modifier.besideCutout(lowWindow),
         sheetState = sheetState,
         containerColor = MaterialTheme.colorScheme.surfaceContainerLow
     ) {

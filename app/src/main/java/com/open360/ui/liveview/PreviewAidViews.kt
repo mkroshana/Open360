@@ -3,6 +3,7 @@ package com.open360.ui.liveview
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -14,6 +15,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.wrapContentHeight
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
@@ -37,6 +39,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.open360.core.control.CameraZoom
 import com.open360.ui.theme.TabularFigures
@@ -203,9 +206,9 @@ internal fun PreviewZoomChoices(
 
 /**
  * The Live View toolbar's aids row: zoom on the left (absent until the camera reports one, and in
- * a mode that does not use it), grid on the right, or in the middle without the zoom when
- * [centerGridAlone], and the camera's note on a zoom change as one line under it. The row is as
- * tall as its tallest part whether or not the zoom shows.
+ * a mode that does not use it), after it the [summary] in a toolbar of one row, grid on the right,
+ * or in the middle without the zoom when [centerGridAlone], and the camera's note on a zoom change
+ * as one line under it. The row is as tall as its tallest part whether or not the zoom shows.
  */
 @Composable
 internal fun PreviewAidsRow(
@@ -213,7 +216,8 @@ internal fun PreviewAidsRow(
     onToggleGrid: () -> Unit,
     onZoom: (Int) -> Unit,
     modifier: Modifier = Modifier,
-    centerGridAlone: Boolean = false
+    centerGridAlone: Boolean = false,
+    summary: String? = null
 ) {
     Column(modifier = modifier.fillMaxWidth()) {
         Row(
@@ -227,12 +231,27 @@ internal fun PreviewAidsRow(
                 Arrangement.SpaceBetween
             }
         ) {
-            Box(modifier = Modifier.weight(1f, fill = false)) {
+            Row(
+                modifier = Modifier.weight(1f, fill = false),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 PreviewZoomChoices(
                     zoom = aids.zoom,
                     enabled = aids.zoomEnabled && !aids.zoomBusy,
-                    onZoom = onZoom
+                    onZoom = onZoom,
+                    // With large words they may be wider than their row
+                    modifier = Modifier.horizontalScroll(rememberScrollState())
                 )
+                if (summary != null) {
+                    Text(
+                        text = summary,
+                        style = MaterialTheme.typography.labelMedium.merge(TabularFigures),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 8.dp)
+                    )
+                }
             }
             PreviewGridToggle(gridOn = aids.gridOn, onToggle = onToggleGrid)
         }
