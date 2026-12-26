@@ -2,6 +2,7 @@ package com.open360.core.ble
 
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothGatt
+import android.bluetooth.BluetoothGattCallback
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.SharedPreferences
@@ -10,6 +11,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
@@ -818,6 +820,40 @@ class GpsRemoteBleManagerTest {
 
         manager.onBluetoothOn()
         assertNull(manager.state.value.lastError)
+        manager.close()
+    }
+
+    // Links that end while they are being set up
+
+    /** What Android tells the app about the link that is up. */
+    private fun tell(manager: GpsRemoteBleManager, what: BluetoothGattCallback.(BluetoothGatt) -> Unit) =
+        (field("gattCallback").get(manager) as BluetoothGattCallback).what(field("activeGatt").get(manager) as BluetoothGatt)
+
+    @Test
+    fun aLinkThatEndsWhileItsServicesAreReadCountsAsOneThatDropped() = runTest {
+        val manager = linkedManager()
+        manager.handleIncomingNotification(videoStarting)
+        // It ends with Bluetooth, which the app has yet to hear, so it is one to open again
+        @Suppress("UNCHECKED_CAST")
+        (field("bluetoothOn").get(manager) as MutableStateFlow<Boolean>).value = false
+        tell(manager) { onServicesDiscovered(it, 129) }
+
+        val waiting = manager.state.value
+        assertTrue(waiting.isReconnecting)
+        assertTrue(waiting.isWaitingForBluetooth)
+        assertEquals(0L, waiting.heldStreamStartAtMs)
+        assertNull(waiting.lastError)
+        manager.close()
+    }
+
+    @Test
+    fun aLinkWhoseServicesCannotBeReadSaysWhyWhenItIsNotOpenedAgain() = runTest {
+        val manager = linkedManager()
+        tell(manager) { onServicesDiscovered(it, 129) }
+        val ended = manager.state.value
+        assertEquals(BleConnectionStatus.DISCONNECTED, ended.connectionStatus)
+        assertFalse(ended.isReconnecting)
+        assertEquals("Could not finish connecting to the camera (error 129)", ended.lastError)
         manager.close()
     }
 

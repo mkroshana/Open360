@@ -1040,10 +1040,11 @@ class GpsRemoteBleManager(
 
     /**
      * The link on [gatt] has ended, as its callback says or because Bluetooth has gone off: it is
-     * opened again by itself where [ReconnectPolicy] says so, or once Bluetooth is back on.
+     * opened again by itself where [ReconnectPolicy] says so, or once Bluetooth is back on. Where
+     * it is not, [error] is shown, which says why the link could not be used.
      */
     @SuppressLint("MissingPermission")
-    private fun onLinkEnded(gatt: BluetoothGatt) {
+    private fun onLinkEnded(gatt: BluetoothGatt, error: String? = null) {
         synchronized(linkLock) {
             if (gatt !== activeGatt) return
             activeGatt = null
@@ -1089,7 +1090,8 @@ class GpsRemoteBleManager(
                     reportedSerialNumber = null,
                     isCameraWifiReady = false,
                     details = CameraDetails(),
-                    wakeUpRegistration = it.wakeUpRegistration.afterLinkDown()
+                    wakeUpRegistration = it.wakeUpRegistration.afterLinkDown(),
+                    lastError = if (reconnect || waits) it.lastError else error ?: it.lastError
                 )
             }
         }
@@ -1127,8 +1129,7 @@ class GpsRemoteBleManager(
             if (gatt !== activeGatt) return
             if (status != BluetoothGatt.GATT_SUCCESS) {
                 Log.e(TAG, "Service discovery failed: $status")
-                _state.update { it.copy(lastError = "Could not finish connecting to the camera (error $status)") }
-                disconnect()
+                onServicesNotRead(gatt, "Could not finish connecting to the camera (error $status)")
                 return
             }
 
@@ -1156,8 +1157,7 @@ class GpsRemoteBleManager(
 
             if (writeCharacteristic == null && notifyChar == null) {
                 Log.w(TAG, "Camera control service not found")
-                _state.update { it.copy(lastError = "Camera control service not found") }
-                disconnect()
+                onServicesNotRead(gatt, "Camera control service not found")
                 return
             }
 
@@ -1181,6 +1181,17 @@ class GpsRemoteBleManager(
             startKeepAlive()
             letGoIfSilent(gatt)
             Log.i(TAG, "Camera BLE successfully connected. Ready for commands.")
+        }
+
+        /**
+         * Ends a link whose services could not be read. It may have ended already: Android then
+         * finishes the search first, with an error or with no services found, and tells of the
+         * link's end after that. So it counts as a link that dropped, not as one to give up.
+         */
+        @SuppressLint("MissingPermission")
+        private fun onServicesNotRead(gatt: BluetoothGatt, error: String) {
+            gatt.disconnect()
+            onLinkEnded(gatt, error)
         }
 
         override fun onCharacteristicWrite(
