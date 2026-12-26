@@ -219,6 +219,27 @@ class CameraFileActionsTest {
     }
 
     @Test
+    fun aCorrectedClipNoLongerOnTheCameraIsNotToldOf() {
+        // Its copy on the phone may be the only one, and the notice asks for that to be deleted
+        val corrected = mapOf("VID_1.mp4" to true, "VID_3.mp4" to true)
+        val left = CameraFileActions.correctedAfterReading(corrected, listOf(clip(3, imported = true)))
+        assertEquals(mapOf("VID_3.mp4" to true), left)
+        assertEquals(emptyMap<String, Boolean>(), CameraFileActions.correctedAfterReading(corrected, emptyList()))
+    }
+
+    @Test
+    fun aCopyDeletedFromThePhoneIsNoLongerAWrongOne() {
+        val corrected = mapOf("VID_1.mp4" to true, "VID_3.mp4" to false)
+        val same = CameraFileActions.correctedAfterReading(corrected, listOf(clip(1, imported = true), clip(3, imported = true)))
+        assertEquals("one downloaded after the correction is right", corrected, same)
+
+        val deleted = CameraFileActions.correctedAfterReading(same, listOf(clip(1), clip(3, imported = true)))
+        assertEquals(mapOf("VID_1.mp4" to false, "VID_3.mp4" to false), deleted)
+        // And stays so once the clip has been downloaded again
+        assertEquals(deleted, CameraFileActions.correctedAfterReading(deleted, listOf(clip(1, imported = true), clip(3, imported = true))))
+    }
+
+    @Test
     fun shownNoticeShowsDeleteNoticeFirstThenGpsCorrectionInEitherOrder() {
         val deleteNotice = "Deleted VID_1.mp4 from the camera"
         val correction = mapOf("PRO_VID_2.mp4" to false)

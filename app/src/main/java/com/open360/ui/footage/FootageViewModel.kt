@@ -62,7 +62,7 @@ data class FootageUiState(
     val isDeleting: Boolean = false,
     // A neutral message, apart from errorMessage
     val notice: String? = null,
-    // Clips whose GPS start time was corrected on the camera (file name -> was already on the phone)
+    // Clips whose GPS start time was corrected on the camera (file name -> whether a copy with the wrong one is on the phone)
     val gpsStartCorrected: Map<String, Boolean> = emptyMap(),
     val detailsFile: CameraMediaFile? = null,
     // The details sheet's lines; null while they are being read
@@ -366,6 +366,7 @@ class FootageViewModel(application: Application) : AndroidViewModel(application)
                     cameraFiles = files,
                     // A file the camera no longer lists cannot stay selected
                     selectedCameraFiles = state.selectedCameraFiles.filter { it in urls }.toSet(),
+                    gpsStartCorrected = CameraFileActions.correctedAfterReading(state.gpsStartCorrected, files),
                     isLoading = false,
                     errorMessage = CameraFileActions.messageAfterReading(state.errorMessage, state.listProblem, null, hasFiles),
                     listProblem = null
@@ -611,6 +612,8 @@ class FootageViewModel(application: Application) : AndroidViewModel(application)
                     it.copy(
                         notice = outcome.notice,
                         errorMessage = outcome.error,
+                        // The copy on the phone may be the only one now, so nothing asks for it to be deleted
+                        gpsStartCorrected = it.gpsStartCorrected - files.map { file -> file.name }.toSet(),
                         isSelecting = false,
                         selectedCameraFiles = emptySet(),
                         detailsFile = it.detailsFile?.takeUnless { open -> open.fileUrl in urls },

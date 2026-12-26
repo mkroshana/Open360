@@ -101,8 +101,19 @@ object CameraFileActions {
     }
 
     /**
+     * The [corrected] clips, as [gpsStartCorrectedNotice] takes them, once the camera's list has been
+     * read as [listed]. One the camera no longer has is left out: the notice asks for the copy on the
+     * phone to be deleted and downloaded again, and it may be the only one now. A copy deleted since is
+     * no longer a wrong one, and what is downloaded after that is right.
+     */
+    fun correctedAfterReading(corrected: Map<String, Boolean>, listed: List<CameraMediaFile>): Map<String, Boolean> {
+        val onPhone = listed.associate { it.name to it.isImported }
+        return corrected.filterKeys { it in onPhone }.mapValues { (name, wrongCopy) -> wrongCopy && onPhone.getValue(name) }
+    }
+
+    /**
      * The neutral notice shown after one or more clips had a wrong GPS start time corrected on the
-     * camera. [corrected] maps each corrected clip's file name to whether it was already on the phone.
+     * camera. [corrected] maps each corrected clip's file name to whether a copy from before is on the phone.
      */
     fun gpsStartCorrectedNotice(corrected: Map<String, Boolean>): String? {
         if (corrected.isEmpty()) return null
