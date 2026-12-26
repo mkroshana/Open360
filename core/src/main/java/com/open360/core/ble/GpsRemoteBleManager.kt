@@ -43,6 +43,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -729,10 +730,13 @@ class GpsRemoteBleManager(
         }
     }
 
-    @SuppressLint("MissingPermission")
     private fun stopScan() {
-        val callback = activeScanCallback ?: return
-        activeScanCallback = null
+        activeScanCallback?.let { stopScan(it) }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun stopScan(callback: ScanCallback) {
+        if (activeScanCallback === callback) activeScanCallback = null
         try {
             bluetoothAdapter?.bluetoothLeScanner?.stopScan(callback)
         } catch (_: Exception) {}
@@ -891,8 +895,17 @@ class GpsRemoteBleManager(
         reconnectJob = scope.launch {
             // Lets the Bluetooth stack finish with the old link first
             delay(RECONNECT_DELAY_MS)
-            connectGatt(device, _state.value.deviceName ?: "", isReconnect = true)
+            linkAgain(device)
         }
+    }
+
+    /**
+     * Opens the link to [device] again, unless the job this runs on has been cancelled. [disconnect]
+     * cancels it under the same lock, so it either comes first or finds the new link and ends it.
+     */
+    private fun CoroutineScope.linkAgain(device: BluetoothDevice) = synchronized(linkLock) {
+        ensureActive()
+        connectGatt(device, _state.value.deviceName ?: "", isReconnect = true)
     }
 
     /**
@@ -976,7 +989,7 @@ class GpsRemoteBleManager(
                 _state.update { it.copy(connectionStatus = BleConnectionStatus.DISCONNECTED, isReconnecting = false) }
                 return@launch
             }
-            connectGatt(device, _state.value.deviceName ?: "", isReconnect = true)
+            linkAgain(device)
         }
     }
 
@@ -1021,7 +1034,8 @@ class GpsRemoteBleManager(
         try {
             return withTimeoutOrNull(FIND_AGAIN_MS) { seen.await() }
         } finally {
-            if (activeScanCallback === callback) stopScan()
+            // Its own scan, also when a disconnect found it not yet begun and so not to be stopped
+            stopScan(callback)
         }
     }
 
@@ -2592,7 +2606,7 @@ class GpsRemoteBleManager(
     @SuppressLint("MissingPermission")
     fun disconnect() {
         // Cleared first, so that the link ending here is not taken for one that dropped
-        reconnectJob?.cancel()
+        synchronized(linkLock) { reconnectJob?.cancel() }
         idleLinkJob?.cancel()
         clockJob?.cancel()
         captureChangeTimeoutJob?.cancel()
