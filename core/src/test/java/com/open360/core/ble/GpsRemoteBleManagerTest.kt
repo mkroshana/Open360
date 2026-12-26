@@ -3,6 +3,7 @@ package com.open360.core.ble
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothGatt
 import android.bluetooth.BluetoothGattCallback
+import android.bluetooth.BluetoothGattCharacteristic
 import android.bluetooth.BluetoothProfile
 import android.content.Context
 import android.content.ContextWrapper
@@ -13,6 +14,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
@@ -873,6 +875,23 @@ class GpsRemoteBleManagerTest {
             assertFalse(field("wakeOnNextConnect").getBoolean(manager))
             manager.close()
         }
+    }
+
+    @Test
+    fun aWakeUpEndingWithItsLinkLeavesOneBegunSinceShowing() = runTest {
+        val manager = linkedManager()
+        manager.setConnectionStatusForTesting(BleConnectionStatus.CONNECTED, isCameraAwake = false)
+        field("writeCharacteristic").set(manager, BluetoothGattCharacteristic(GpsRemoteBleManager.WRITE_BE81, 0, 0))
+        GpsRemoteBleManager::class.java.getDeclaredMethod("wakeCamera").apply { isAccessible = true }.invoke(manager)
+        runCurrent()
+        tell(manager) { onConnectionStateChange(it, 147, BluetoothProfile.STATE_DISCONNECTED) }
+
+        // Wake Up is tapped again before the first one has finished ending
+        @Suppress("UNCHECKED_CAST")
+        (field("_state").get(manager) as MutableStateFlow<BleCameraState>).update { it.copy(isWaking = true) }
+        runCurrent()
+        assertTrue(manager.state.value.isWaking)
+        manager.close()
     }
 
     @Test

@@ -1102,6 +1102,7 @@ class GpsRemoteBleManager(
         // A wake-up ends with its link. Left over, it would switch the camera on over a later one,
         // also where that is only to link, as on opening the app
         wakeJob?.cancel()
+        wakeJob = null
         wakeOnNextConnect = false
         // Its callback can come before Bluetooth is heard to be off
         if (bluetoothAdapter?.isEnabled == false) bluetoothOn.value = false
