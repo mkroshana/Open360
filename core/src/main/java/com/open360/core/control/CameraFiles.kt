@@ -9,6 +9,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import java.io.IOException
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -177,8 +178,9 @@ class CameraFileClient(private val channel: CameraCommandChannel) {
 
     /**
      * Checks one clip's GPS start time and, if the camera saved a late one, writes the corrected
-     * metadata once the camera confirms it is idle and reads it back to verify. Never runs on a
-     * link that limits reply sizes (Bluetooth).
+     * metadata once the camera confirms it is idle and reads it back to verify, putting the old
+     * metadata back should the clip hold neither. Never runs on a link that limits reply sizes
+     * (Bluetooth).
      */
     suspend fun correctGpsStart(path: String): GpsStartCheckResult {
         if (!ClipGpsStart.isCandidatePath(path)) return GpsStartCheckResult.NotApplicable
@@ -229,30 +231,44 @@ class CameraFileClient(private val channel: CameraCommandChannel) {
         // Keep the write and the reading back together even if the caller is cancelled meanwhile
         currentCoroutineContext().ensureActive()
         return withContext(NonCancellable) {
-            val setReply = channel.request(
-                CameraFileCodec.CMD_SET_FILE_EXTRA,
-                CameraFileCodec.setFileExtraRequest(path, CameraFileCodec.EXTRA_METADATA, fix.metadata),
-                GPS_WRITE_TIMEOUT_MS
-            )
-            if (setReply != null && !setReply.isOk) {
-                return@withContext GpsStartCheckResult.Refused(setReply.status)
+            val setReply = writeMetadata(path, fix.metadata)
+            val held = metadataHeld(path) ?: return@withContext GpsStartCheckResult.WriteUnconfirmed
+            when {
+                held.contentEquals(fix.metadata) -> GpsStartCheckResult.Corrected(
+                    oldStartMs = fix.oldStartMs,
+                    newStartMs = fix.newStartMs,
+                    firstGpsMs = fix.firstGpsMs,
+                    lastGpsMs = fix.lastGpsMs
+                )
+                held.contentEquals(metadata) -> when {
+                    // The camera may still be writing
+                    setReply == null -> GpsStartCheckResult.WriteUnconfirmed
+                    setReply.isOk -> GpsStartCheckResult.NotTaken
+                    else -> GpsStartCheckResult.Refused(setReply.status)
+                }
+                else -> {
+                    writeMetadata(path, metadata)
+                    GpsStartCheckResult.PutBack(restored = metadataHeld(path).contentEquals(metadata))
+                }
             }
-            val readBack = channel.request(
-                CameraFileCodec.CMD_GET_FILE_EXTRA,
-                CameraFileCodec.fileExtraRequest(path, CameraFileCodec.EXTRA_METADATA),
-                GPS_WRITE_TIMEOUT_MS
-            ) ?: return@withContext GpsStartCheckResult.NoAnswer
-            if (!readBack.isOk) return@withContext GpsStartCheckResult.Refused(readBack.status)
-            if (!readBack.body.contentEquals(fix.metadata)) {
-                return@withContext GpsStartCheckResult.ReadBackMismatch
-            }
-            GpsStartCheckResult.Corrected(
-                oldStartMs = fix.oldStartMs,
-                newStartMs = fix.newStartMs,
-                firstGpsMs = fix.firstGpsMs,
-                lastGpsMs = fix.lastGpsMs
-            )
         }
+    }
+
+    private suspend fun writeMetadata(path: String, metadata: ByteArray): CameraReply? = channel.request(
+        CameraFileCodec.CMD_SET_FILE_EXTRA,
+        CameraFileCodec.setFileExtraRequest(path, CameraFileCodec.EXTRA_METADATA, metadata),
+        GPS_WRITE_TIMEOUT_MS
+    )
+
+    // What the clip holds after a write. Null when the camera does not say, also as the link has ended since
+    private suspend fun metadataHeld(path: String): ByteArray? = try {
+        channel.request(
+            CameraFileCodec.CMD_GET_FILE_EXTRA,
+            CameraFileCodec.fileExtraRequest(path, CameraFileCodec.EXTRA_METADATA),
+            GPS_WRITE_TIMEOUT_MS
+        )?.takeIf { it.isOk }?.body
+    } catch (_: IOException) {
+        null
     }
 
     private companion object {

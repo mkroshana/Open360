@@ -50,14 +50,31 @@ sealed interface GpsStartCheckResult {
         override val markChecked = false
     }
 
-    /** The camera refused a command with [status]. */
+    /** The camera refused a command with [status], and the clip is as it was. */
     data class Refused(val status: Int) : GpsStartCheckResult {
         override val markChecked = false
     }
 
-    /** The metadata read back after writing did not equal what was sent. */
-    data object ReadBackMismatch : GpsStartCheckResult {
+    /** The camera answered the write, but the clip still holds the old metadata. */
+    data object NotTaken : GpsStartCheckResult {
         override val markChecked = false
+    }
+
+    /**
+     * The corrected metadata was sent, but the camera did not say what the clip holds now, as when
+     * the link ended. Whether it was corrected shows when the clip is looked at again.
+     */
+    data object WriteUnconfirmed : GpsStartCheckResult {
+        override val markChecked = false
+    }
+
+    /**
+     * The clip held neither the old metadata nor the new one after the write, so the old one was
+     * written back; [restored] says whether it was read back as it had been. The clip is left alone
+     * from then on. Not seen on a GO 3S.
+     */
+    data class PutBack(val restored: Boolean) : GpsStartCheckResult {
+        override val markChecked = true
     }
 }
 

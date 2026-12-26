@@ -11,6 +11,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.IOException
 
 class ClipGpsStartTest {
 
@@ -442,7 +443,7 @@ class ClipGpsStartTest {
     }
 
     @Test
-    fun refusedSetMismatchAndLinkLostAreNotMarkedChecked() = runTest {
+    fun aWriteRefusedNotTakenOrNotReadBackIsNotMarkedChecked() = runTest {
         val lastMs = baseMs + 20_000L
         val meta = metadata(lastMs + 100L, 20)
         val gps = gpsRecords(baseMs, lastMs)
@@ -459,8 +460,8 @@ class ClipGpsStartTest {
         assertEquals(GpsStartCheckResult.Refused(500), refused)
         assertFalse(refused.markChecked)
 
-        // Read-back mismatch (camera returned old metadata)
-        val mismatch = CameraFileClient(FakeChannel { req ->
+        // Answered 200, but the clip still holds the old metadata
+        val notTaken = CameraFileClient(FakeChannel { req ->
             when (req.command) {
                 CameraFileCodec.CMD_GET_FILE_EXTRA -> CameraReply(200, if (ProtoReader.first(ProtoReader.parse(req.payload)!!, 2)!!.numeric == 1L) meta else gps)
                 Go2BleProtocol.CMD_GET_CURRENT_CAPTURE_STATUS -> idleCaptureReply()
@@ -468,8 +469,8 @@ class ClipGpsStartTest {
                 else -> error("unexpected")
             }
         }).correctGpsStart(proPath)
-        assertEquals(GpsStartCheckResult.ReadBackMismatch, mismatch)
-        assertFalse(mismatch.markChecked)
+        assertEquals(GpsStartCheckResult.NotTaken, notTaken)
+        assertFalse(notTaken.markChecked)
 
         // Link lost between set and read-back
         var setSent = false
@@ -487,8 +488,83 @@ class ClipGpsStartTest {
                 else -> error("unexpected")
             }
         }).correctGpsStart(proPath)
-        assertEquals(GpsStartCheckResult.NoAnswer, lost)
+        assertEquals(GpsStartCheckResult.WriteUnconfirmed, lost)
         assertFalse(lost.markChecked)
+
+        // Not answered in time, and still the old metadata: the camera may be at it yet
+        val unanswered = CameraFileClient(FakeChannel { req ->
+            when (req.command) {
+                CameraFileCodec.CMD_GET_FILE_EXTRA -> CameraReply(200, if (ProtoReader.first(ProtoReader.parse(req.payload)!!, 2)!!.numeric == 1L) meta else gps)
+                Go2BleProtocol.CMD_GET_CURRENT_CAPTURE_STATUS -> idleCaptureReply()
+                CameraFileCodec.CMD_SET_FILE_EXTRA -> null
+                else -> error("unexpected")
+            }
+        }).correctGpsStart(proPath)
+        assertEquals(GpsStartCheckResult.WriteUnconfirmed, unanswered)
+    }
+
+    @Test
+    fun aLinkThatEndsAfterTheWriteLeavesItUnconfirmed() = runTest {
+        val lastMs = baseMs + 20_000L
+        val meta = metadata(lastMs + 100L, 20)
+        val gps = gpsRecords(baseMs, lastMs)
+        var setSent = false
+        val result = CameraFileClient(FakeChannel { req ->
+            when (req.command) {
+                CameraFileCodec.CMD_GET_FILE_EXTRA -> {
+                    if (setSent) throw IOException("Broken pipe")
+                    CameraReply(200, if (ProtoReader.first(ProtoReader.parse(req.payload)!!, 2)!!.numeric == 1L) meta else gps)
+                }
+                Go2BleProtocol.CMD_GET_CURRENT_CAPTURE_STATUS -> idleCaptureReply()
+                CameraFileCodec.CMD_SET_FILE_EXTRA -> {
+                    setSent = true
+                    CameraReply(200, ByteArray(0))
+                }
+                else -> error("unexpected")
+            }
+        }).correctGpsStart(proPath)
+        assertEquals(GpsStartCheckResult.WriteUnconfirmed, result)
+    }
+
+    @Test
+    fun metadataStoredAsNeitherTheOldNorTheNewIsPutBack() = runTest {
+        val lastMs = baseMs + 20_000L
+        val original = metadata(lastMs + 100L, 20)
+        val gps = gpsRecords(baseMs, lastMs)
+
+        // [store] is what the camera keeps of each write in turn, and [setStatus] what it answers to the first
+        suspend fun run(setStatus: Int, store: (Int, ByteArray) -> ByteArray): Triple<GpsStartCheckResult, ByteArray, List<ByteArray>> {
+            var held = original
+            val written = ArrayList<ByteArray>()
+            val result = CameraFileClient(FakeChannel { req ->
+                when (req.command) {
+                    CameraFileCodec.CMD_GET_FILE_EXTRA ->
+                        CameraReply(200, if (ProtoReader.first(ProtoReader.parse(req.payload)!!, 2)!!.numeric == 1L) held else gps)
+                    Go2BleProtocol.CMD_GET_CURRENT_CAPTURE_STATUS -> idleCaptureReply()
+                    CameraFileCodec.CMD_SET_FILE_EXTRA -> {
+                        val sent = ProtoReader.first(ProtoReader.parse(req.payload)!!, 3)!!.bytes
+                        written += sent
+                        held = store(written.size, sent)
+                        CameraReply(if (written.size == 1) setStatus else 200, ByteArray(0))
+                    }
+                    else -> error("unexpected")
+                }
+            }).correctGpsStart(proPath)
+            return Triple(result, held, written)
+        }
+
+        for (status in listOf(200, 500)) {
+            val (result, held, written) = run(status) { n, sent -> if (n == 1) sent.copyOf(sent.size / 2) else sent }
+            assertEquals(GpsStartCheckResult.PutBack(restored = true), result)
+            assertTrue("the clip is left alone from then on", result.markChecked)
+            assertArrayEquals(original, held)
+            assertEquals("written once, and put back once", 2, written.size)
+            assertArrayEquals(original, written[1])
+        }
+
+        val (result, _, written) = run(200) { _, sent -> sent.copyOf(sent.size / 2) }
+        assertEquals(GpsStartCheckResult.PutBack(restored = false), result)
+        assertEquals("not tried over and over", 2, written.size)
     }
 
     @Test

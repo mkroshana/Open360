@@ -215,9 +215,7 @@ class FootageViewModel(application: Application) : AndroidViewModel(application)
         val files = _uiState.value.cameraFiles
         if (files.isEmpty()) return
         val target = cameraTarget()
-        repository.checkGpsStarts(files, target.host, target.network) { corrected, _ ->
-            onClipGpsStartCorrected(corrected)
-        }
+        repository.checkGpsStarts(files, target.host, target.network, ::onClipGpsStartCorrected)
     }
 
     private fun onClipGpsStartCorrected(file: CameraMediaFile) {
@@ -512,9 +510,7 @@ class FootageViewModel(application: Application) : AndroidViewModel(application)
         try {
             if (!camera.isCapturing) {
                 val target = cameraTarget()
-                repository.checkClipGpsStartBeforeDownload(file, target.host, target.network) { corrected, _ ->
-                    onClipGpsStartCorrected(corrected)
-                }
+                repository.checkClipGpsStartBeforeDownload(file, target.host, target.network, ::onClipGpsStartCorrected)
             }
             val result = repository.downloadCameraFile(file) { bytesRead, totalBytes ->
                 if (totalBytes > 0) {

@@ -4,7 +4,6 @@ import android.app.Application
 import com.open360.core.ble.Go2BleProtocol
 import com.open360.core.control.CameraDeleteResult
 import com.open360.core.control.CameraFileCodec
-import com.open360.core.control.GpsStartCheckResult
 import com.open360.core.model.CameraMediaFile
 import com.open360.core.protocol.CameraNotification
 import com.open360.core.protocol.CameraTransportClient
@@ -35,6 +34,9 @@ class FootageRepositoryTest {
     private val extras = ConcurrentHashMap<Pair<String, Int>, ByteArray>()
     private val extraStatus = ConcurrentHashMap<Pair<String, Int>, Int>()
     private var captureState = 0
+
+    // How many more metadata writes are taken by the camera as the link they came over ends
+    private var linkEndsAfterWrites = 0
     private val baseMs = 1_765_360_753_000L
 
     private fun metadata(firstGpsMs: Long, lengthSec: Int = 172): ByteArray = ProtoWriter()
@@ -57,11 +59,14 @@ class FootageRepositoryTest {
         override val notifications: SharedFlow<CameraNotification> = MutableSharedFlow()
         override val isConnected: SharedFlow<Boolean> = MutableSharedFlow()
 
+        private var ended = false
+
         override suspend fun connect(scope: CoroutineScope) {
             events += "$name opened"
         }
 
-        override suspend fun request(messageCode: Int, protobufBytes: ByteArray, timeoutMs: Long): PacketFramer.Message {
+        override suspend fun request(messageCode: Int, protobufBytes: ByteArray, timeoutMs: Long): PacketFramer.Message? {
+            if (ended) return null
             var status = 200
             val body = when (messageCode) {
                 Go2BleProtocol.CMD_GET_FILE_LIST -> {
@@ -94,6 +99,11 @@ class FootageRepositoryTest {
                     val data = ProtoReader.first(fields, 3)!!.bytes
                     events += "$name setExtra($type:${path.substringAfterLast('/')})"
                     extras[path to type] = data.copyOf()
+                    if (linkEndsAfterWrites > 0) {
+                        linkEndsAfterWrites--
+                        ended = true
+                        return null
+                    }
                     ByteArray(0)
                 }
                 Go2BleProtocol.CMD_GET_CURRENT_CAPTURE_STATUS -> {
@@ -153,7 +163,7 @@ class FootageRepositoryTest {
         }
         val repo = repository(directLink = null, checked = checked)
         val corrected = ArrayList<String>()
-        repo.checkGpsStarts(clips, host) { file, _ -> corrected += file.name }
+        repo.checkGpsStarts(clips, host) { corrected += it.name }
 
         assertEquals(listOf(clips[1].name), corrected)
         // 7 clips checked in 3 short sessions (3 + 3 + 1)
@@ -163,7 +173,7 @@ class FootageRepositoryTest {
 
         // Second pass skips all checked clips without opening a link
         events.clear()
-        repo.checkGpsStarts(clips, host) { _, _ -> error("already checked") }
+        repo.checkGpsStarts(clips, host) { error("already checked") }
         assertTrue(events.isEmpty())
 
         // Reading a list that no longer has clip 1 forgets clip 1
@@ -185,11 +195,11 @@ class FootageRepositoryTest {
         val file = CameraMediaFile(name = name, fileUrl = "http://$host$path", cameraPaths = listOf(path))
 
         val repo = repository(directLink = FakeLink("direct link"), checked = checked)
-        val results = ArrayList<GpsStartCheckResult.Corrected>()
-        repo.checkGpsStarts(listOf(file), host) { _, res -> results += res }
+        val corrected = ArrayList<String>()
+        repo.checkGpsStarts(listOf(file), host) { corrected += it.name }
 
-        assertEquals(1, results.size)
-        assertEquals(baseMs + 900L, results.single().newStartMs)
+        assertEquals(listOf(name), corrected)
+        assertEquals(baseMs + 900L, ProtoReader.first(ProtoReader.parse(extras[path to 1]!!)!!, 36)!!.numeric)
         assertTrue(events.none { "own link" in it })
         assertTrue(events.none { "closed" in it && "direct link" in it })
     }
@@ -205,7 +215,7 @@ class FootageRepositoryTest {
         val repo = repository(directLink = null, checked = checked)
 
         val corrected = ArrayList<String>()
-        repo.checkGpsStarts(listOf(file), host) { f, _ -> corrected += f.name }
+        repo.checkGpsStarts(listOf(file), host) { corrected += it.name }
         assertTrue(corrected.isEmpty())
         assertFalse(checked.contains(name))
 
@@ -213,9 +223,40 @@ class FootageRepositoryTest {
         extraStatus.remove(path to 1)
         extras[path to 1] = metadata(lastMs + 100L)
         extras[path to 7] = gpsPair(baseMs, lastMs)
-        repo.checkGpsStarts(listOf(file), host) { f, _ -> corrected += f.name }
+        repo.checkGpsStarts(listOf(file), host) { corrected += it.name }
         assertEquals(listOf(name), corrected)
         assertTrue(checked.contains(name))
+    }
+
+    @Test
+    fun aCorrectionThatCouldNotBeReadBackIsToldOfOnceItIsSeen() = runBlocking {
+        val checked = CheckedGpsClips(Application())
+        val lastMs = baseMs + 172_000L
+        val clips = (1..2).map { n ->
+            val name = "PRO_VID_20261222_10010${n}_00_00$n.mp4"
+            val path = "/DCIM/Camera01/$name"
+            extras[path to 1] = metadata(lastMs + 100L)
+            extras[path to 7] = gpsPair(baseMs, lastMs)
+            CameraMediaFile(name = name, fileUrl = "http://$host$path", cameraPaths = listOf(path))
+        }
+        val corrected = ArrayList<String>()
+        val repo = repository(directLink = null, checked = checked)
+
+        // The link ends once the camera has the first clip's write: the pass goes on over a new one
+        linkEndsAfterWrites = 1
+        repo.checkGpsStarts(clips, host) { corrected += it.name }
+        assertEquals(baseMs + 900L, ProtoReader.first(ProtoReader.parse(extras[clips[0].cameraPaths[0] to 1]!!)!!, 36)!!.numeric)
+        assertEquals("not known to have been corrected yet", listOf(clips[1].name), corrected)
+        assertFalse(checked.contains(clips[0].name))
+
+        repo.checkGpsStarts(clips, host) { corrected += it.name }
+        assertEquals(listOf(clips[1].name, clips[0].name), corrected)
+        assertTrue(checked.contains(clips[0].name))
+
+        // Told of once, and a clip that was right all along not at all
+        repo.fetchCameraFiles(host).getOrThrow()
+        repo.checkGpsStarts(clips, host) { corrected += it.name }
+        assertEquals(2, corrected.size)
     }
 
     @Test
@@ -232,20 +273,20 @@ class FootageRepositoryTest {
         // Busy via isFilePortBusy -> skips at once without opening a link
         repo.isFilePortBusy = { true }
         val corrected = ArrayList<String>()
-        repo.checkClipGpsStartBeforeDownload(file, host) { f, _ -> corrected += f.name }
+        repo.checkClipGpsStartBeforeDownload(file, host) { corrected += it.name }
         assertTrue(corrected.isEmpty())
         assertTrue(events.isEmpty())
 
         // Busy via suspending awaitFilePort -> skips without opening a link
         repo.isFilePortBusy = { false }
         repo.awaitFilePort = { CompletableDeferred<Unit>().await() }
-        repo.checkClipGpsStartBeforeDownload(file, host) { f, _ -> corrected += f.name }
+        repo.checkClipGpsStartBeforeDownload(file, host) { corrected += it.name }
         assertTrue(corrected.isEmpty())
         assertTrue(events.isEmpty())
 
         // Free -> corrects before download
         repo.awaitFilePort = {}
-        repo.checkClipGpsStartBeforeDownload(file, host) { f, _ -> corrected += f.name }
+        repo.checkClipGpsStartBeforeDownload(file, host) { corrected += it.name }
         assertEquals(listOf(name), corrected)
         assertEquals(baseMs + 900L, ProtoReader.first(ProtoReader.parse(extras[path to 1]!!)!!, 36)!!.numeric)
     }

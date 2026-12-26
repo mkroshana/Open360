@@ -136,6 +136,9 @@ class FootageRepository(
     private val cameraLink = Mutex()
     private val foregroundWaiters = AtomicInteger(0)
 
+    // Clips whose corrected GPS start was sent and could not be read back; one found right later was corrected then
+    private val unconfirmedGpsStarts = ConcurrentHashMap.newKeySet<String>()
+
     // The phone's GPX files as last looked for, and the figures of those read so far, one at a time
     @Volatile
     private var gpxFiles: Map<String, GpxFile> = emptyMap()
@@ -257,7 +260,7 @@ class FootageRepository(
         files: List<CameraMediaFile>,
         hostIp: String = CameraWifiConnector.DEFAULT_CAMERA_IP,
         network: Network? = null,
-        onCorrected: (CameraMediaFile, GpsStartCheckResult.Corrected) -> Unit
+        onCorrected: (CameraMediaFile) -> Unit
     ) = withContext(Dispatchers.IO) {
         val pending = files.filter { file ->
             val path = file.cameraPaths.firstOrNull()
@@ -300,7 +303,8 @@ class FootageRepository(
                                 stopPass = true
                                 break
                             }
-                            GpsStartCheckResult.NoAnswer -> {
+                            GpsStartCheckResult.NoAnswer,
+                            GpsStartCheckResult.WriteUnconfirmed -> {
                                 consecutiveNoAnswers++
                                 if (consecutiveNoAnswers >= MAX_CONSECUTIVE_NO_ANSWERS) {
                                     stopPass = true
@@ -332,7 +336,7 @@ class FootageRepository(
         file: CameraMediaFile,
         hostIp: String = CameraWifiConnector.DEFAULT_CAMERA_IP,
         network: Network? = null,
-        onCorrected: (CameraMediaFile, GpsStartCheckResult.Corrected) -> Unit
+        onCorrected: (CameraMediaFile) -> Unit
     ) = withContext(Dispatchers.IO) {
         val path = file.cameraPaths.firstOrNull() ?: return@withContext
         if (!ClipGpsStart.isCandidatePath(path) || checkedGpsClips.contains(file.name)) return@withContext
@@ -360,7 +364,7 @@ class FootageRepository(
     private fun handleGpsStartResult(
         file: CameraMediaFile,
         result: GpsStartCheckResult,
-        onCorrected: (CameraMediaFile, GpsStartCheckResult.Corrected) -> Unit
+        onCorrected: (CameraMediaFile) -> Unit
     ) {
         if (result.markChecked) {
             checkedGpsClips.markChecked(file.name)
@@ -372,7 +376,16 @@ class FootageRepository(
                     "Corrected GPS start of ${file.name}: ${result.oldStartMs} -> ${result.newStartMs} " +
                         "(GPS ${result.firstGpsMs}..${result.lastGpsMs})"
                 )
-                onCorrected(file, result)
+                unconfirmedGpsStarts.remove(file.name)
+                onCorrected(file)
+            }
+            GpsStartCheckResult.WriteUnconfirmed -> {
+                Log.w(TAG, "GPS start of ${file.name} sent, but not read back")
+                unconfirmedGpsStarts.add(file.name)
+            }
+            GpsStartCheckResult.Fine -> if (unconfirmedGpsStarts.remove(file.name)) {
+                Log.i(TAG, "GPS start of ${file.name} was corrected when it could not be read back")
+                onCorrected(file)
             }
             GpsStartCheckResult.CameraBusy ->
                 Log.i(TAG, "Skipped GPS start write for ${file.name}: camera is capturing")
@@ -382,10 +395,11 @@ class FootageRepository(
                 Log.w(TAG, "GPS start check got no answer for ${file.name}")
             is GpsStartCheckResult.Refused ->
                 Log.w(TAG, "Camera refused GPS start check for ${file.name} (status ${result.status})")
-            GpsStartCheckResult.ReadBackMismatch ->
-                Log.w(TAG, "GPS start read-back did not match for ${file.name}")
+            GpsStartCheckResult.NotTaken ->
+                Log.w(TAG, "Camera answered the GPS start write for ${file.name} but kept the old one")
+            is GpsStartCheckResult.PutBack ->
+                Log.e(TAG, "Camera stored something else than the GPS start sent for ${file.name}; old metadata put back: ${result.restored}")
             GpsStartCheckResult.NoGps,
-            GpsStartCheckResult.Fine,
             GpsStartCheckResult.NotApplicable -> Unit
         }
     }
