@@ -5,6 +5,10 @@ import com.open360.core.protocol.ProtoField
 import com.open360.core.protocol.ProtoReader
 import com.open360.core.protocol.ProtoWriter
 import com.open360.core.protocol.WireType
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -31,13 +35,21 @@ data class CameraFileDetails(
 object CameraFileCodec {
     const val CMD_GET_FILE_EXTRA = 11
     const val CMD_DELETE_FILES = 12
+    const val CMD_SET_FILE_EXTRA = 16
 
     /** The record type of a file's metadata: trailer record 0x101. */
     const val EXTRA_METADATA = 1
 
+    /** The record type of a clip's GPS records: trailer record 0x700. */
+    const val EXTRA_GPS = 7
+
     /** GetFileExtra: the file's path, then the record type. The reply's body is the record itself. */
     fun fileExtraRequest(path: String, type: Int): ByteArray =
         ProtoWriter().string(1, path).varint(2, type.toLong()).toByteArray()
+
+    /** SetFileExtra: the file's path, the record type and the whole record. */
+    fun setFileExtraRequest(path: String, type: Int, data: ByteArray): ByteArray =
+        ProtoWriter().string(1, path).varint(2, type.toLong()).bytes(3, data).toByteArray()
 
     /** DeleteFiles: one path per file. */
     fun deleteFilesRequest(paths: List<String>): ByteArray {
@@ -163,12 +175,95 @@ class CameraFileClient(private val channel: CameraCommandChannel) {
         return CameraDeleteResult.Checked(removed, remaining)
     }
 
+    /**
+     * Checks one clip's GPS start time and, if the camera saved a late one, writes the corrected
+     * metadata once the camera confirms it is idle and reads it back to verify. Never runs on a
+     * link that limits reply sizes (Bluetooth).
+     */
+    suspend fun correctGpsStart(path: String): GpsStartCheckResult {
+        if (!ClipGpsStart.isCandidatePath(path)) return GpsStartCheckResult.NotApplicable
+        if (channel.maxReplyBodyBytes != null) return GpsStartCheckResult.NoAnswer
+
+        val metaReply = channel.request(
+            CameraFileCodec.CMD_GET_FILE_EXTRA,
+            CameraFileCodec.fileExtraRequest(path, CameraFileCodec.EXTRA_METADATA),
+            DETAILS_TIMEOUT_MS
+        ) ?: return GpsStartCheckResult.NoAnswer
+        if (!metaReply.isOk) {
+            return if (metaReply.status == 500) GpsStartCheckResult.StillBeingWritten
+            else GpsStartCheckResult.Refused(metaReply.status)
+        }
+
+        val metadata = metaReply.body
+        val parsedMeta = ClipGpsStart.parseMetadata(metadata) ?: return GpsStartCheckResult.NotApplicable
+        // A GO 3S never answers a request for the GPS of a PRO Video clip that has none
+        if (!parsedMeta.hasPosition) return GpsStartCheckResult.NoGps
+
+        val gpsReply = channel.request(
+            CameraFileCodec.CMD_GET_FILE_EXTRA,
+            CameraFileCodec.fileExtraRequest(path, CameraFileCodec.EXTRA_GPS),
+            GPS_TIMEOUT_MS
+        ) ?: return GpsStartCheckResult.NoAnswer
+        if (!gpsReply.isOk) {
+            return if (gpsReply.status == 500) GpsStartCheckResult.NoGps
+            else GpsStartCheckResult.Refused(gpsReply.status)
+        }
+
+        val gpsBounds = ClipGpsStart.parseGpsBounds(gpsReply.body) ?: return GpsStartCheckResult.NotApplicable
+        val fix = when (val decision = ClipGpsStart.judge(path, metadata, parsedMeta, gpsBounds)) {
+            ClipGpsStart.Decision.NotApplicable -> return GpsStartCheckResult.NotApplicable
+            ClipGpsStart.Decision.Fine -> return GpsStartCheckResult.Fine
+            is ClipGpsStart.Decision.Fix -> decision.fix
+        }
+
+        // Ask the camera over the same link whether it is recording or taking something before writing
+        val statusReply = channel.request(
+            Go2BleProtocol.CMD_GET_CURRENT_CAPTURE_STATUS,
+            timeoutMs = CAPTURE_STATUS_TIMEOUT_MS
+        ) ?: return GpsStartCheckResult.NoAnswer
+        if (!statusReply.isOk) return GpsStartCheckResult.Refused(statusReply.status)
+        val captureStatus = Go2BleProtocol.parseCaptureStatusReply(statusReply.body)
+            ?: return GpsStartCheckResult.NoAnswer
+        if (captureStatus.captureState != 0) return GpsStartCheckResult.CameraBusy
+
+        // Keep the write and the reading back together even if the caller is cancelled meanwhile
+        currentCoroutineContext().ensureActive()
+        return withContext(NonCancellable) {
+            val setReply = channel.request(
+                CameraFileCodec.CMD_SET_FILE_EXTRA,
+                CameraFileCodec.setFileExtraRequest(path, CameraFileCodec.EXTRA_METADATA, fix.metadata),
+                GPS_WRITE_TIMEOUT_MS
+            )
+            if (setReply != null && !setReply.isOk) {
+                return@withContext GpsStartCheckResult.Refused(setReply.status)
+            }
+            val readBack = channel.request(
+                CameraFileCodec.CMD_GET_FILE_EXTRA,
+                CameraFileCodec.fileExtraRequest(path, CameraFileCodec.EXTRA_METADATA),
+                GPS_WRITE_TIMEOUT_MS
+            ) ?: return@withContext GpsStartCheckResult.NoAnswer
+            if (!readBack.isOk) return@withContext GpsStartCheckResult.Refused(readBack.status)
+            if (!readBack.body.contentEquals(fix.metadata)) {
+                return@withContext GpsStartCheckResult.ReadBackMismatch
+            }
+            GpsStartCheckResult.Corrected(
+                oldStartMs = fix.oldStartMs,
+                newStartMs = fix.newStartMs,
+                firstGpsMs = fix.firstGpsMs,
+                lastGpsMs = fix.lastGpsMs
+            )
+        }
+    }
+
     private companion object {
         // A GO 3S sent all 74 of its files in one reply
         const val LIST_PAGE = 500
         const val DELETE_BATCH = 20
         const val DELETE_TIMEOUT_MS = 15_000L
         const val DETAILS_TIMEOUT_MS = 6_000L
+        const val GPS_TIMEOUT_MS = 10_000L
+        const val GPS_WRITE_TIMEOUT_MS = 3_000L
+        const val CAPTURE_STATUS_TIMEOUT_MS = 3_000L
     }
 }
 

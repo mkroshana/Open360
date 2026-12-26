@@ -10,11 +10,13 @@ import androidx.lifecycle.viewModelScope
 import com.open360.core.model.CameraMediaFile
 import com.open360.core.repository.FootageRepository
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
@@ -60,10 +62,16 @@ data class FootageUiState(
     val isDeleting: Boolean = false,
     // A neutral message, apart from errorMessage
     val notice: String? = null,
+    // Clips whose GPS start time was corrected on the camera (file name -> was already on the phone)
+    val gpsStartCorrected: Map<String, Boolean> = emptyMap(),
     val detailsFile: CameraMediaFile? = null,
     // The details sheet's lines; null while they are being read
     val detailLines: List<CameraInfoLine>? = null
-)
+) {
+    /** The notice banner to show: an explicit [notice] first, then any undismissed GPS start corrections. */
+    val shownNotice: String?
+        get() = notice ?: CameraFileActions.gpsStartCorrectedNotice(gpsStartCorrected)
+}
 
 private data class CameraTarget(val host: String, val network: Network?)
 
@@ -82,6 +90,9 @@ class FootageViewModel(application: Application) : AndroidViewModel(application)
     /** Waits until Live View has closed its link, set by the activity: the camera's file port takes one at a time. */
     var awaitFilePort: suspend () -> Unit by repository::awaitFilePort
 
+    /** True while Live View holds or is closing port 6666, set by the activity. */
+    var isFilePortBusy: () -> Boolean by repository::isFilePortBusy
+
     /** Direct control's link to that port, set by the activity: used when there is one, and left open. */
     var directLink: suspend (hostIp: String) -> CameraTransportClient? by repository::directLink
 
@@ -91,6 +102,7 @@ class FootageViewModel(application: Application) : AndroidViewModel(application)
     private var downloadJobs = mutableMapOf<String, Job>()
     private var joinJob: Job? = null
     private val cameraListing = RepeatedRead(viewModelScope) { readCameraFiles() }
+    private val listGeneration = MutableStateFlow(0L)
 
     // Downloads that ended since the last reading of the camera's list began, which it may have missed:
     // where each file is on the phone, by its URL on the camera
@@ -169,13 +181,50 @@ class FootageViewModel(application: Application) : AndroidViewModel(application)
     /**
      * Keeps the camera's list up to date, for as long as it is on screen: reads it when it comes up and
      * after each recording or photo, once that is on it, and leaves the camera alone while it records.
+     * Once the list has been read, checks unchecked clips for a wrong GPS start time in the background.
      */
-    suspend fun keepCameraListUpToDate() {
-        capture.collectLatest {
-            if (!it.isCapturing) {
-                delay(it.listedFromMs - SystemClock.elapsedRealtime())
-                updateCameraList()
+    suspend fun keepCameraListUpToDate() = coroutineScope {
+        val gpsCheckGen = MutableStateFlow(0L)
+        launch {
+            capture.collectLatest {
+                if (it.isCapturing) {
+                    gpsCheckGen.value = 0L
+                } else {
+                    delay(it.listedFromMs - SystemClock.elapsedRealtime())
+                    updateCameraList()
+                }
             }
+        }
+        launch {
+            listGeneration.drop(1).collect { gen ->
+                if (!capture.value.isCapturing) {
+                    gpsCheckGen.value = gen
+                }
+            }
+        }
+        launch {
+            gpsCheckGen.collectLatest { gen ->
+                if (gen > 0L && !capture.value.isCapturing) {
+                    checkListedClipsGpsStart()
+                }
+            }
+        }
+    }
+
+    private suspend fun checkListedClipsGpsStart() {
+        val files = _uiState.value.cameraFiles
+        if (files.isEmpty()) return
+        val target = cameraTarget()
+        repository.checkGpsStarts(files, target.host, target.network) { corrected, _ ->
+            onClipGpsStartCorrected(corrected)
+        }
+    }
+
+    private fun onClipGpsStartCorrected(file: CameraMediaFile) {
+        _uiState.update { state ->
+            val onPhone = state.cameraFiles.firstOrNull { it.fileUrl == file.fileUrl }?.isImported
+                ?: file.isImported
+            state.copy(gpsStartCorrected = state.gpsStartCorrected + (file.name to onPhone))
         }
     }
 
@@ -326,6 +375,7 @@ class FootageViewModel(application: Application) : AndroidViewModel(application)
             }
             gpxSummariesJob?.cancel()
             gpxSummariesJob = viewModelScope.launch { files.forEach { addGpxSummary(it) } }
+            listGeneration.value += 1L
         } else {
             showListProblem("Could not reach camera on ${target.host}. Connect Wi-Fi or adjust Connection Methods.")
         }
@@ -460,6 +510,12 @@ class FootageViewModel(application: Application) : AndroidViewModel(application)
             it.copy(downloadProgressMap = it.downloadProgressMap + (file.name to 0.0f))
         }
         try {
+            if (!camera.isCapturing) {
+                val target = cameraTarget()
+                repository.checkClipGpsStartBeforeDownload(file, target.host, target.network) { corrected, _ ->
+                    onClipGpsStartCorrected(corrected)
+                }
+            }
             val result = repository.downloadCameraFile(file) { bytesRead, totalBytes ->
                 if (totalBytes > 0) {
                     val progress = (bytesRead.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
@@ -595,7 +651,10 @@ class FootageViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun dismissNotice() {
-        _uiState.update { it.copy(notice = null) }
+        _uiState.update { state ->
+            if (state.notice != null) state.copy(notice = null)
+            else state.copy(gpsStartCorrected = emptyMap())
+        }
     }
 
     fun deleteDownloadedFile(file: CameraMediaFile) {

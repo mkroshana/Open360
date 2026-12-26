@@ -15,6 +15,7 @@ import android.provider.MediaStore
 import android.util.Log
 import android.util.LruCache
 import android.util.Size
+import androidx.core.content.edit
 import androidx.core.graphics.scale
 import androidx.core.net.toUri
 import androidx.documentfile.provider.DocumentFile
@@ -22,6 +23,8 @@ import androidx.exifinterface.media.ExifInterface
 import com.open360.core.control.CameraDeleteResult
 import com.open360.core.control.CameraFileClient
 import com.open360.core.control.CameraFileDetails
+import com.open360.core.control.ClipGpsStart
+import com.open360.core.control.GpsStartCheckResult
 import com.open360.core.control.TransportCommandChannel
 import com.open360.core.gps.GpxParser
 import com.open360.core.gps.GpxTrackSummary
@@ -30,15 +33,20 @@ import com.open360.core.network.CameraWifiConnector
 import com.open360.core.protocol.CameraTransportClient
 import com.open360.core.socket.CameraSocketClient
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.yield
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.ByteArrayInputStream
@@ -51,6 +59,7 @@ import java.io.InputStream
 import java.io.OutputStream
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 /** A camera file's exact size and the details in its metadata record, each null when not given. */
 data class CameraFileInfo(val sizeBytes: Long?, val details: CameraFileDetails?)
@@ -61,11 +70,44 @@ private data class GpxFile(val uri: Uri, val sizeBytes: Long, val modifiedAt: Lo
 /** What the app's folders on the phone hold: the clips and photos, and the GPX and FIT files by name without the extension. */
 private class PhoneFiles(val media: List<CameraMediaFile>, val gpx: Map<String, GpxFile>, val fit: Map<String, Uri>)
 
+/**
+ * Remembers, by file name, which camera clips have already been looked at for a wrong GPS start.
+ * Persists to SharedPreferences on Android and stays in memory when preferences are absent.
+ */
+class CheckedGpsClips(context: Context) {
+    private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val names: MutableSet<String> =
+        HashSet(prefs?.getStringSet(KEY_CHECKED, null).orEmpty())
+
+    @Synchronized
+    fun contains(name: String): Boolean = name in names
+
+    @Synchronized
+    fun markChecked(name: String) {
+        if (names.add(name)) persistLocked()
+    }
+
+    @Synchronized
+    fun retainOnly(listedNames: Set<String>) {
+        if (names.retainAll(listedNames)) persistLocked()
+    }
+
+    private fun persistLocked() {
+        prefs?.edit { putStringSet(KEY_CHECKED, HashSet(names)) }
+    }
+
+    private companion object {
+        const val PREFS_NAME = "open360_checked_gps_clips"
+        const val KEY_CHECKED = "checked"
+    }
+}
+
 class FootageRepository(
     private val context: Context,
     private val openLink: (hostIp: String, network: Network?) -> CameraTransportClient = { hostIp, network ->
         CameraSocketClient(host = hostIp, network = network)
-    }
+    },
+    private val checkedGpsClips: CheckedGpsClips = CheckedGpsClips(context)
 ) {
     companion object {
         private const val TAG = "FootageRepository"
@@ -79,11 +121,20 @@ class FootageRepository(
         private const val THUMBNAILS_KEPT = 100
         private const val THUMBNAIL_FETCHES = 2
         private const val PHOTO_HEADER_BYTES = 256 * 1024
+
+        // Short background GPS-start check sessions so list, details, delete and download never wait long
+        private const val GPS_CHECK_SESSION_CLIPS = 3
+        private const val GPS_CHECK_SESSION_MAX_NS = 500_000_000L
+        private const val BACKGROUND_YIELD_MS = 50L
+        private const val MAX_CONSECUTIVE_NO_ANSWERS = 2
+        private const val PORT_FREE_PROBE_MS = 50L
+        private const val PRE_DOWNLOAD_TIMEOUT_MS = 2_500L
     }
 
     private val thumbnails = LruCache<String, Bitmap>(THUMBNAILS_KEPT)
     private val thumbnailFetches = Semaphore(THUMBNAIL_FETCHES)
     private val cameraLink = Mutex()
+    private val foregroundWaiters = AtomicInteger(0)
 
     // The phone's GPX files as last looked for, and the figures of those read so far, one at a time
     @Volatile
@@ -94,6 +145,10 @@ class FootageRepository(
     /** Waits until Live View is not running and has closed its link to port 6666. */
     @Volatile
     var awaitFilePort: suspend () -> Unit = {}
+
+    /** True while Live View is holding or closing port 6666, so pre-download checks skip at once. */
+    @Volatile
+    var isFilePortBusy: () -> Boolean = { false }
 
     /** The link direct control has to port 6666 of the camera at an address, or null. */
     @Volatile
@@ -120,6 +175,7 @@ class FootageRepository(
             Log.e(TAG, "Could not list the camera's files", e)
             return@withContext Result.failure(e)
         }
+        checkedGpsClips.retainOnly(remoteList.mapTo(HashSet()) { it.name })
         val phone = findPhoneFiles()
         val localMap = phone.media.associateBy { it.baseNameWithoutExtension }
 
@@ -168,18 +224,169 @@ class FootageRepository(
     private suspend fun <T> withCameraFiles(
         hostIp: String,
         network: Network?,
+        background: Boolean = false,
         block: suspend (CameraFileClient) -> T
-    ): T = cameraLink.withLock {
-        awaitFilePort()
-        directLink(hostIp)?.let { return@withLock block(CameraFileClient(TransportCommandChannel(it))) }
-        coroutineScope {
-            val client = openLink(hostIp, network)
-            try {
-                client.connect(this)
-                block(CameraFileClient(TransportCommandChannel(client)))
-            } finally {
-                client.disconnect()
+    ): T {
+        if (!background) foregroundWaiters.incrementAndGet()
+        try {
+            return cameraLink.withLock {
+                awaitFilePort()
+                directLink(hostIp)?.let { return@withLock block(CameraFileClient(TransportCommandChannel(it))) }
+                // Own scope so a write + read-back inside NonCancellable keeps its socket reader alive
+                val clientScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+                val client = openLink(hostIp, network)
+                try {
+                    client.connect(clientScope)
+                    block(CameraFileClient(TransportCommandChannel(client)))
+                } finally {
+                    client.disconnect()
+                    clientScope.cancel()
+                }
             }
+        } finally {
+            if (!background) foregroundWaiters.decrementAndGet()
+        }
+    }
+
+    /**
+     * Checks each unchecked video clip in [files] in short sessions over port 6666, newest first,
+     * correcting any whose stored GPS start time was saved late. Yields between clips when a list
+     * read, details sheet, delete or download is waiting.
+     */
+    suspend fun checkGpsStarts(
+        files: List<CameraMediaFile>,
+        hostIp: String = CameraWifiConnector.DEFAULT_CAMERA_IP,
+        network: Network? = null,
+        onCorrected: (CameraMediaFile, GpsStartCheckResult.Corrected) -> Unit
+    ) = withContext(Dispatchers.IO) {
+        val pending = files.filter { file ->
+            val path = file.cameraPaths.firstOrNull()
+            path != null && ClipGpsStart.isCandidatePath(path) && !checkedGpsClips.contains(file.name)
+        }
+        if (pending.isEmpty()) return@withContext
+
+        var index = 0
+        var consecutiveNoAnswers = 0
+        while (index < pending.size) {
+            currentCoroutineContext().ensureActive()
+            while (foregroundWaiters.get() > 0) {
+                delay(BACKGROUND_YIELD_MS)
+            }
+            var stopPass = false
+            try {
+                withCameraFiles(hostIp, network, background = true) { client ->
+                    var inSession = 0
+                    val sessionStartNs = System.nanoTime()
+                    while (index < pending.size && inSession < GPS_CHECK_SESSION_CLIPS) {
+                        if (inSession > 0 && (foregroundWaiters.get() > 0 ||
+                                System.nanoTime() - sessionStartNs >= GPS_CHECK_SESSION_MAX_NS)
+                        ) {
+                            break
+                        }
+                        currentCoroutineContext().ensureActive()
+                        val file = pending[index]
+                        if (checkedGpsClips.contains(file.name)) {
+                            index++
+                            continue
+                        }
+                        val path = file.cameraPaths.first()
+                        val result = client.correctGpsStart(path)
+                        // Record the result before any cancellation check so a completed write+readback is kept
+                        handleGpsStartResult(file, result, onCorrected)
+                        index++
+                        inSession++
+                        when (result) {
+                            GpsStartCheckResult.CameraBusy -> {
+                                stopPass = true
+                                break
+                            }
+                            GpsStartCheckResult.NoAnswer -> {
+                                consecutiveNoAnswers++
+                                if (consecutiveNoAnswers >= MAX_CONSECUTIVE_NO_ANSWERS) {
+                                    stopPass = true
+                                }
+                                // Close this link so the next session opens a fresh one if we continue
+                                break
+                            }
+                            else -> consecutiveNoAnswers = 0
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                Log.w(TAG, "GPS start check session failed", e)
+                return@withContext
+            }
+            if (stopPass) return@withContext
+            if (index < pending.size) yield()
+        }
+    }
+
+    /**
+     * Checks one clip's GPS start time before its HTTP download begins, so the phone receives the
+     * corrected file. Skips at once if the file port is busy or the clip was already looked at,
+     * and never fails the download. It holds it up for 2.5 s at most, or up to 6 s longer when the
+     * camera stops answering during a write (3 s each for the write and for reading it back).
+     */
+    suspend fun checkClipGpsStartBeforeDownload(
+        file: CameraMediaFile,
+        hostIp: String = CameraWifiConnector.DEFAULT_CAMERA_IP,
+        network: Network? = null,
+        onCorrected: (CameraMediaFile, GpsStartCheckResult.Corrected) -> Unit
+    ) = withContext(Dispatchers.IO) {
+        val path = file.cameraPaths.firstOrNull() ?: return@withContext
+        if (!ClipGpsStart.isCandidatePath(path) || checkedGpsClips.contains(file.name)) return@withContext
+        if (isFilePortBusy()) return@withContext
+        val portFree = withTimeoutOrNull(PORT_FREE_PROBE_MS) {
+            awaitFilePort()
+            true
+        } ?: return@withContext
+        if (!portFree) return@withContext
+
+        try {
+            withTimeoutOrNull(PRE_DOWNLOAD_TIMEOUT_MS) {
+                withCameraFiles(hostIp, network, background = false) { client ->
+                    if (checkedGpsClips.contains(file.name)) return@withCameraFiles
+                    val result = client.correctGpsStart(path)
+                    handleGpsStartResult(file, result, onCorrected)
+                }
+            }
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            Log.w(TAG, "Pre-download GPS start check failed for ${file.name}", e)
+        }
+    }
+
+    private fun handleGpsStartResult(
+        file: CameraMediaFile,
+        result: GpsStartCheckResult,
+        onCorrected: (CameraMediaFile, GpsStartCheckResult.Corrected) -> Unit
+    ) {
+        if (result.markChecked) {
+            checkedGpsClips.markChecked(file.name)
+        }
+        when (result) {
+            is GpsStartCheckResult.Corrected -> {
+                Log.i(
+                    TAG,
+                    "Corrected GPS start of ${file.name}: ${result.oldStartMs} -> ${result.newStartMs} " +
+                        "(GPS ${result.firstGpsMs}..${result.lastGpsMs})"
+                )
+                onCorrected(file, result)
+            }
+            GpsStartCheckResult.CameraBusy ->
+                Log.i(TAG, "Skipped GPS start write for ${file.name}: camera is capturing")
+            GpsStartCheckResult.StillBeingWritten ->
+                Log.i(TAG, "Deferred GPS start check for ${file.name}: clip still being written")
+            GpsStartCheckResult.NoAnswer ->
+                Log.w(TAG, "GPS start check got no answer for ${file.name}")
+            is GpsStartCheckResult.Refused ->
+                Log.w(TAG, "Camera refused GPS start check for ${file.name} (status ${result.status})")
+            GpsStartCheckResult.ReadBackMismatch ->
+                Log.w(TAG, "GPS start read-back did not match for ${file.name}")
+            GpsStartCheckResult.NoGps,
+            GpsStartCheckResult.Fine,
+            GpsStartCheckResult.NotApplicable -> Unit
         }
     }
 

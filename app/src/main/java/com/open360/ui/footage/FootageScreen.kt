@@ -210,7 +210,7 @@ fun FootageScreen(
     // In a low window what stands above a list gives way to it while it is scrolled down, and is back
     // with the first scroll up, for another list, and when it has something to say
     val aboveList = TopAppBarDefaults.enterAlwaysScrollBehavior(
-        state = remember(lowWindow != null, uiState.currentTab, uiState.cameraFilter, bannerError, uiState.notice) {
+        state = remember(lowWindow != null, uiState.currentTab, uiState.cameraFilter, bannerError, uiState.shownNotice) {
             TopAppBarState(-Float.MAX_VALUE, 0f, 0f)
         },
         snapAnimationSpec = if (rememberReducedMotion()) snap() else tween(200, easing = EaseOutCubic)
@@ -267,7 +267,7 @@ fun FootageScreen(
                 }
             }
 
-            uiState.notice?.let { notice ->
+            uiState.shownNotice?.let { notice ->
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()

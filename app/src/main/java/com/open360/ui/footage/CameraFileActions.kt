@@ -99,4 +99,26 @@ object CameraFileActions {
             }
         }
     }
+
+    /**
+     * The neutral notice shown after one or more clips had a wrong GPS start time corrected on the
+     * camera. [corrected] maps each corrected clip's file name to whether it was already on the phone.
+     */
+    fun gpsStartCorrectedNotice(corrected: Map<String, Boolean>): String? {
+        if (corrected.isEmpty()) return null
+        val base = if (corrected.size == 1) {
+            "Corrected the GPS start time of ${corrected.keys.first()}. The camera had saved a wrong one."
+        } else {
+            "Corrected the GPS start time of ${corrected.size} clips. The camera had saved wrong ones."
+        }
+        val onPhone = corrected.values.count { it }
+        val tail = when {
+            onPhone == 0 -> null
+            onPhone == 1 ->
+                "The copy on this phone still has the wrong one: delete it under Downloaded, then download the clip again."
+            else ->
+                "The copies on this phone still have the wrong ones: delete them under Downloaded, then download the clips again."
+        }
+        return if (tail == null) base else "$base $tail"
+    }
 }

@@ -643,6 +643,12 @@ class LiveViewViewModel(application: Application) : AndroidViewModel(application
         teardownJob?.join()
     }
 
+    /** True while Live View is running or still closing its link to port 6666. */
+    fun isUsingFilePort(): Boolean {
+        val status = _uiState.value.status
+        return (status != LiveViewStatus.IDLE && status != LiveViewStatus.ERROR) || teardownJob?.isActive == true
+    }
+
     private suspend fun queryCameraPosture(client: CameraTransportClient) {
         if (socketClient !== client) return
         val reply = withTimeoutOrNull(2000L) {

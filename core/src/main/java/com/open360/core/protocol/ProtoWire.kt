@@ -97,14 +97,36 @@ class ProtoWriter {
             }
             return size
         }
+
+        /** Encodes [value] as a protobuf varint, without a field tag. */
+        fun encodeVarint(value: Long): ByteArray {
+            val out = ByteArray(varintSize(value))
+            var v = value
+            var i = 0
+            while (v and 0x7FL.inv() != 0L) {
+                out[i++] = ((v and 0x7F) or 0x80).toByte()
+                v = v ushr 7
+            }
+            out[i] = v.toByte()
+            return out
+        }
     }
 }
 
 /**
  * One field of a protobuf body. [numeric] holds a varint or fixed64 value as read, or a fixed32
  * value in its low 32 bits; [bytes] holds a length-delimited value and is empty otherwise.
+ * [valueStart] and [valueEnd] mark the value's own bytes in the body (after the tag, and for LEN
+ * after the length varint), or -1 when constructed outside [ProtoReader.parse].
  */
-class ProtoField(val number: Int, val wireType: Int, val numeric: Long, val bytes: ByteArray) {
+class ProtoField(
+    val number: Int,
+    val wireType: Int,
+    val numeric: Long,
+    val bytes: ByteArray,
+    val valueStart: Int = -1,
+    val valueEnd: Int = -1
+) {
     val fixed32: Int get() = numeric.toInt()
     val double: Double get() = Double.fromBits(numeric)
 }
@@ -151,15 +173,25 @@ object ProtoReader {
             if (number == 0) return null
             val wireType = (key and 0x7).toInt()
             val field = when (wireType) {
-                WireType.VARINT -> ProtoField(number, wireType, readVarint(c) ?: return null, EMPTY)
-                WireType.FIXED64 -> ProtoField(number, wireType, readLittleEndian(c, 8) ?: return null, EMPTY)
-                WireType.FIXED32 -> ProtoField(number, wireType, readLittleEndian(c, 4) ?: return null, EMPTY)
+                WireType.VARINT -> {
+                    val start = c.pos
+                    ProtoField(number, wireType, readVarint(c) ?: return null, EMPTY, start, c.pos)
+                }
+                WireType.FIXED64 -> {
+                    val start = c.pos
+                    ProtoField(number, wireType, readLittleEndian(c, 8) ?: return null, EMPTY, start, c.pos)
+                }
+                WireType.FIXED32 -> {
+                    val start = c.pos
+                    ProtoField(number, wireType, readLittleEndian(c, 4) ?: return null, EMPTY, start, c.pos)
+                }
                 WireType.LEN -> {
                     val length = readVarint(c) ?: return null
                     if (length < 0 || length > (c.end - c.pos).toLong()) return null
-                    val value = body.copyOfRange(c.pos, c.pos + length.toInt())
+                    val start = c.pos
+                    val value = body.copyOfRange(start, start + length.toInt())
                     c.pos += length.toInt()
-                    ProtoField(number, wireType, 0L, value)
+                    ProtoField(number, wireType, 0L, value, start, c.pos)
                 }
                 else -> return null
             }

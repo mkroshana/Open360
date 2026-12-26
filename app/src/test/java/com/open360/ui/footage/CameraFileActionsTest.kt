@@ -192,4 +192,55 @@ class CameraFileActionsTest {
         assertEquals("The camera took the delete, but its file list could not be read to confirm it.", unconfirmed.notice)
         assertNull(unconfirmed.error)
     }
+
+    @Test
+    fun gpsStartCorrectedNoticeWording() {
+        assertNull(CameraFileActions.gpsStartCorrectedNotice(emptyMap()))
+        assertEquals(
+            "Corrected the GPS start time of PRO_VID_20261222_100100_00_001.mp4. The camera had saved a wrong one.",
+            CameraFileActions.gpsStartCorrectedNotice(mapOf("PRO_VID_20261222_100100_00_001.mp4" to false))
+        )
+        assertEquals(
+            "Corrected the GPS start time of PRO_VID_20261222_100100_00_001.mp4. The camera had saved a wrong one. The copy on this phone still has the wrong one: delete it under Downloaded, then download the clip again.",
+            CameraFileActions.gpsStartCorrectedNotice(mapOf("PRO_VID_20261222_100100_00_001.mp4" to true))
+        )
+        assertEquals(
+            "Corrected the GPS start time of 2 clips. The camera had saved wrong ones.",
+            CameraFileActions.gpsStartCorrectedNotice(mapOf("a.mp4" to false, "b.mp4" to false))
+        )
+        assertEquals(
+            "Corrected the GPS start time of 2 clips. The camera had saved wrong ones. The copy on this phone still has the wrong one: delete it under Downloaded, then download the clip again.",
+            CameraFileActions.gpsStartCorrectedNotice(mapOf("a.mp4" to true, "b.mp4" to false))
+        )
+        assertEquals(
+            "Corrected the GPS start time of 2 clips. The camera had saved wrong ones. The copies on this phone still have the wrong ones: delete them under Downloaded, then download the clips again.",
+            CameraFileActions.gpsStartCorrectedNotice(mapOf("a.mp4" to true, "b.mp4" to true))
+        )
+    }
+
+    @Test
+    fun shownNoticeShowsDeleteNoticeFirstThenGpsCorrectionInEitherOrder() {
+        val deleteNotice = "Deleted VID_1.mp4 from the camera"
+        val correction = mapOf("PRO_VID_2.mp4" to false)
+        val correctionNotice = CameraFileActions.gpsStartCorrectedNotice(correction)!!
+
+        // Delete notice first, then correction arrives -> delete shown first, then correction after dismiss
+        var state = FootageUiState(notice = deleteNotice)
+        state = state.copy(gpsStartCorrected = state.gpsStartCorrected + correction)
+        assertEquals(deleteNotice, state.shownNotice)
+        state = if (state.notice != null) state.copy(notice = null) else state.copy(gpsStartCorrected = emptyMap())
+        assertEquals(correctionNotice, state.shownNotice)
+        state = if (state.notice != null) state.copy(notice = null) else state.copy(gpsStartCorrected = emptyMap())
+        assertNull(state.shownNotice)
+
+        // Correction first, then delete arrives -> delete shown first, then correction returns after dismiss
+        var other = FootageUiState(gpsStartCorrected = correction)
+        assertEquals(correctionNotice, other.shownNotice)
+        other = other.copy(notice = deleteNotice)
+        assertEquals(deleteNotice, other.shownNotice)
+        other = if (other.notice != null) other.copy(notice = null) else other.copy(gpsStartCorrected = emptyMap())
+        assertEquals(correctionNotice, other.shownNotice)
+        other = if (other.notice != null) other.copy(notice = null) else other.copy(gpsStartCorrected = emptyMap())
+        assertNull(other.shownNotice)
+    }
 }
