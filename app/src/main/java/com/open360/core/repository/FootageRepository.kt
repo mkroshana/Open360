@@ -76,8 +76,13 @@ private class PhoneFiles(val media: List<CameraMediaFile>, val gpx: Map<String, 
  */
 class CheckedGpsClips(context: Context) {
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-    private val names: MutableSet<String> =
-        HashSet(prefs?.getStringSet(KEY_CHECKED, null).orEmpty())
+    private val names = stored(KEY_CHECKED)
+
+    // Clips sent a right start that could not be read back while a copy from before was on the phone:
+    // once one is found right, that copy is known to be wrong
+    private val oldCopies = stored(KEY_OLD_COPIES)
+
+    private fun stored(key: String): MutableSet<String> = HashSet(prefs?.getStringSet(key, null).orEmpty())
 
     @Synchronized
     fun contains(name: String): Boolean = name in names
@@ -88,17 +93,31 @@ class CheckedGpsClips(context: Context) {
     }
 
     @Synchronized
+    fun rememberOldCopy(name: String) {
+        if (oldCopies.add(name)) persistLocked()
+    }
+
+    /** Whether an old copy of [name] was remembered. It no longer is after this. */
+    @Synchronized
+    fun forgetOldCopy(name: String): Boolean = oldCopies.remove(name).also { if (it) persistLocked() }
+
+    @Synchronized
     fun retainOnly(listedNames: Set<String>) {
-        if (names.retainAll(listedNames)) persistLocked()
+        val fewerNames = names.retainAll(listedNames)
+        if (oldCopies.retainAll(listedNames) || fewerNames) persistLocked()
     }
 
     private fun persistLocked() {
-        prefs?.edit { putStringSet(KEY_CHECKED, HashSet(names)) }
+        prefs?.edit {
+            putStringSet(KEY_CHECKED, HashSet(names))
+            putStringSet(KEY_OLD_COPIES, HashSet(oldCopies))
+        }
     }
 
     private companion object {
         const val PREFS_NAME = "open360_checked_gps_clips"
         const val KEY_CHECKED = "checked"
+        const val KEY_OLD_COPIES = "old_copies"
     }
 }
 
@@ -135,9 +154,6 @@ class FootageRepository(
     private val thumbnailFetches = Semaphore(THUMBNAIL_FETCHES)
     private val cameraLink = Mutex()
     private val foregroundWaiters = AtomicInteger(0)
-
-    // Clips whose corrected GPS start was sent and could not be read back; one found right later was corrected then
-    private val unconfirmedGpsStarts = ConcurrentHashMap.newKeySet<String>()
 
     // The phone's GPX files as last looked for, and the figures of those read so far, one at a time
     @Volatile
@@ -376,14 +392,14 @@ class FootageRepository(
                     "Corrected GPS start of ${file.name}: ${result.oldStartMs} -> ${result.newStartMs} " +
                         "(GPS ${result.firstGpsMs}..${result.lastGpsMs})"
                 )
-                unconfirmedGpsStarts.remove(file.name)
+                checkedGpsClips.forgetOldCopy(file.name)
                 onCorrected(file)
             }
             GpsStartCheckResult.WriteUnconfirmed -> {
                 Log.w(TAG, "GPS start of ${file.name} sent, but not read back")
-                unconfirmedGpsStarts.add(file.name)
+                if (file.isImported) checkedGpsClips.rememberOldCopy(file.name)
             }
-            GpsStartCheckResult.Fine -> if (unconfirmedGpsStarts.remove(file.name)) {
+            GpsStartCheckResult.Fine -> if (checkedGpsClips.forgetOldCopy(file.name)) {
                 Log.i(TAG, "GPS start of ${file.name} was corrected when it could not be read back")
                 onCorrected(file)
             }
@@ -817,6 +833,7 @@ class FootageRepository(
 
                 finalizeDownloadUri(dest)
                 finalized = true
+                checkedGpsClips.forgetOldCopy(file.name)
                 Result.success(dest)
             }
         } catch (e: Exception) {
@@ -854,6 +871,7 @@ class FootageRepository(
 
             finalizeDownloadUri(dest)
             finalized = true
+            checkedGpsClips.forgetOldCopy(name)
             Result.success(dest)
         } catch (e: Exception) {
             if (!finalized) deleteUnfinalizedUri(destinationUri)

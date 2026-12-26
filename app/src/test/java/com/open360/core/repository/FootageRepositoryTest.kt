@@ -1,6 +1,7 @@
 package com.open360.core.repository
 
 import android.app.Application
+import android.content.SharedPreferences
 import com.open360.core.ble.Go2BleProtocol
 import com.open360.core.control.CameraDeleteResult
 import com.open360.core.control.CameraFileCodec
@@ -20,6 +21,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.lang.reflect.Proxy
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 
@@ -228,35 +230,72 @@ class FootageRepositoryTest {
         assertTrue(checked.contains(name))
     }
 
+    /** An app whose preferences last, for one started again. */
+    private class AppWithPreferences : Application() {
+        private val sets = HashMap<String?, Set<String>?>()
+
+        private val editor: SharedPreferences.Editor = standIn { method, args ->
+            if (method == "putStringSet") {
+                @Suppress("UNCHECKED_CAST")
+                sets[args[0] as String?] = args[1] as Set<String>?
+            }
+            editor
+        }
+        private val preferences: SharedPreferences = standIn { method, args ->
+            when (method) {
+                "getStringSet" -> sets[args[0]]
+                "edit" -> editor
+                else -> error("$method is not expected")
+            }
+        }
+
+        override fun getSharedPreferences(name: String?, mode: Int): SharedPreferences = preferences
+
+        private inline fun <reified T> standIn(noinline answer: (String, List<Any?>) -> Any?): T =
+            Proxy.newProxyInstance(T::class.java.classLoader, arrayOf(T::class.java)) { _, method, args ->
+                answer(method.name, args.orEmpty().toList()).takeUnless { method.returnType == Void.TYPE }
+            } as T
+    }
+
     @Test
     fun aCorrectionThatCouldNotBeReadBackIsToldOfOnceItIsSeen() = runBlocking {
-        val checked = CheckedGpsClips(Application())
+        val app = AppWithPreferences()
         val lastMs = baseMs + 172_000L
-        val clips = (1..2).map { n ->
+        val clips = (1..3).map { n ->
             val name = "PRO_VID_20261222_10010${n}_00_00$n.mp4"
             val path = "/DCIM/Camera01/$name"
             extras[path to 1] = metadata(lastMs + 100L)
             extras[path to 7] = gpsPair(baseMs, lastMs)
-            CameraMediaFile(name = name, fileUrl = "http://$host$path", cameraPaths = listOf(path))
+            CameraMediaFile(name = name, fileUrl = "http://$host$path", isImported = n != 3, cameraPaths = listOf(path))
         }
+        fun startOf(clip: CameraMediaFile) =
+            ProtoReader.first(ProtoReader.parse(extras[clip.cameraPaths[0] to 1]!!)!!, 36)!!.numeric
         val corrected = ArrayList<String>()
-        val repo = repository(directLink = null, checked = checked)
 
         // The link ends once the camera has the first clip's write: the pass goes on over a new one
+        var checked = CheckedGpsClips(app)
         linkEndsAfterWrites = 1
-        repo.checkGpsStarts(clips, host) { corrected += it.name }
-        assertEquals(baseMs + 900L, ProtoReader.first(ProtoReader.parse(extras[clips[0].cameraPaths[0] to 1]!!)!!, 36)!!.numeric)
+        repository(directLink = null, checked = checked).checkGpsStarts(clips.take(2), host) { corrected += it.name }
+        assertEquals(baseMs + 900L, startOf(clips[0]))
         assertEquals("not known to have been corrected yet", listOf(clips[1].name), corrected)
         assertFalse(checked.contains(clips[0].name))
 
-        repo.checkGpsStarts(clips, host) { corrected += it.name }
+        // The app started again meanwhile, it is told of, as the copy on the phone has the wrong start
+        checked = CheckedGpsClips(app)
+        assertTrue(checked.contains(clips[1].name))
+        val repo = repository(directLink = null, checked = checked)
+        repo.checkGpsStarts(clips.take(2), host) { corrected += it.name }
         assertEquals(listOf(clips[1].name, clips[0].name), corrected)
         assertTrue(checked.contains(clips[0].name))
 
-        // Told of once, and a clip that was right all along not at all
-        repo.fetchCameraFiles(host).getOrThrow()
+        // The third has no copy on the phone. One downloaded before it is found right has the right start
+        linkEndsAfterWrites = 1
         repo.checkGpsStarts(clips, host) { corrected += it.name }
-        assertEquals(2, corrected.size)
+        assertEquals(baseMs + 900L, startOf(clips[2]))
+        assertFalse(checked.contains(clips[2].name))
+        repo.checkGpsStarts(listOf(clips[2].copy(isImported = true)), host) { corrected += it.name }
+        assertTrue(checked.contains(clips[2].name))
+        assertEquals("the first two, each told of once", 2, corrected.size)
     }
 
     @Test
