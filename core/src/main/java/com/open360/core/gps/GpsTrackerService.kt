@@ -148,16 +148,17 @@ class GpsTrackerService : Service() {
         }
 
         /**
-         * The importance of the phone's channel, given that of the low one it replaces (null when
-         * there is none). Any other than low was set by the user, who may have switched the
-         * notification off, and is kept.
+         * The importance of the phone's channel, given its own ([existing], null until it is first
+         * made) and that of the low one it replaces ([replaced], null when there is none). Any
+         * other than low was set by the user, who may have switched the notification off, and is
+         * kept: also each later time the service starts, as Android lowers a channel made again
+         * with less.
          */
-        internal fun phoneChannelImportance(replaced: Int?): Int =
-            if (replaced == null || replaced == NotificationManager.IMPORTANCE_LOW) {
-                NotificationManager.IMPORTANCE_DEFAULT
-            } else {
-                replaced
-            }
+        internal fun phoneChannelImportance(existing: Int?, replaced: Int?): Int = when {
+            existing != null -> existing
+            replaced == null || replaced == NotificationManager.IMPORTANCE_LOW -> NotificationManager.IMPORTANCE_DEFAULT
+            else -> replaced
+        }
     }
 
     // The watch shows its notification on its face as an ongoing activity, which low importance does for
@@ -299,7 +300,10 @@ class GpsTrackerService : Service() {
         val importance = if (onWatch) {
             NotificationManager.IMPORTANCE_LOW
         } else {
-            phoneChannelImportance(nm.getNotificationChannel(LOW_CHANNEL_ID)?.importance)
+            phoneChannelImportance(
+                existing = nm.getNotificationChannel(channelId)?.importance,
+                replaced = nm.getNotificationChannel(LOW_CHANNEL_ID)?.importance
+            )
         }
         val channel = NotificationChannel(channelId, "Camera Connection", importance).apply {
             description = "Shown while Open360 is connected to the camera and sending it GPS"

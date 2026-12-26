@@ -8,11 +8,12 @@ class GpsTrackerServiceTest {
 
     @Test
     fun thePhonesNotificationIsNotCountedAsSilent() {
-        assertEquals(NotificationManager.IMPORTANCE_DEFAULT, GpsTrackerService.phoneChannelImportance(replaced = null))
-        assertEquals(
-            NotificationManager.IMPORTANCE_DEFAULT,
-            GpsTrackerService.phoneChannelImportance(replaced = NotificationManager.IMPORTANCE_LOW)
-        )
+        listOf(null, NotificationManager.IMPORTANCE_LOW).forEach {
+            assertEquals(
+                NotificationManager.IMPORTANCE_DEFAULT,
+                GpsTrackerService.phoneChannelImportance(existing = null, replaced = it)
+            )
+        }
     }
 
     @Test
@@ -21,6 +22,10 @@ class GpsTrackerServiceTest {
             NotificationManager.IMPORTANCE_NONE,
             NotificationManager.IMPORTANCE_MIN,
             NotificationManager.IMPORTANCE_HIGH
-        ).forEach { assertEquals(it, GpsTrackerService.phoneChannelImportance(replaced = it)) }
+        ).forEach {
+            assertEquals(it, GpsTrackerService.phoneChannelImportance(existing = null, replaced = it))
+            // The next time the service starts, with the channel used before gone
+            assertEquals(it, GpsTrackerService.phoneChannelImportance(existing = it, replaced = null))
+        }
     }
 }
