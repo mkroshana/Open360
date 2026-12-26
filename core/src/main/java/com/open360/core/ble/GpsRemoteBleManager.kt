@@ -707,9 +707,11 @@ class GpsRemoteBleManager(
 
             override fun onScanFailed(errorCode: Int) {
                 Log.e(TAG, "BLE Scan failed: $errorCode")
+                wakeOnNextConnect = false
                 _state.update {
                     it.copy(
                         connectionStatus = BleConnectionStatus.DISCONNECTED,
+                        isWaking = false,
                         lastError = "Could not look for the camera (error $errorCode)"
                     )
                 }
@@ -1063,6 +1065,10 @@ class GpsRemoteBleManager(
         forgetPhotoInProgress()
         registrationJob?.cancel()
         clockJob?.cancel()
+        // A wake-up ends with its link. Left over, it would switch the camera on over a later one,
+        // also where that is only to link, as on opening the app
+        wakeJob?.cancel()
+        wakeOnNextConnect = false
         // Its callback can come before Bluetooth is heard to be off
         if (bluetoothAdapter?.isEnabled == false) bluetoothOn.value = false
         val waits = !bluetoothOn.value

@@ -3,6 +3,7 @@ package com.open360.core.ble
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothGatt
 import android.bluetooth.BluetoothGattCallback
+import android.bluetooth.BluetoothProfile
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.SharedPreferences
@@ -855,6 +856,23 @@ class GpsRemoteBleManagerTest {
         assertFalse(ended.isReconnecting)
         assertEquals("Could not finish connecting to the camera (error 129)", ended.lastError)
         manager.close()
+    }
+
+    @Test
+    fun aWakeUpEndsWithItsLink() = runTest {
+        // Turned away by the camera, and with Bluetooth going off
+        val endings = listOf<(GpsRemoteBleManager) -> Unit>(
+            { manager -> tell(manager) { onConnectionStateChange(it, 147, BluetoothProfile.STATE_DISCONNECTED) } },
+            { manager -> manager.onBluetoothOff() }
+        )
+        for (end in endings) {
+            val manager = linkedManager()
+            field("wakeOnNextConnect").setBoolean(manager, true)
+            end(manager)
+            // Left over, it would switch the camera on over the next link
+            assertFalse(field("wakeOnNextConnect").getBoolean(manager))
+            manager.close()
+        }
     }
 
     @Test
