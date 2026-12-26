@@ -708,6 +708,9 @@ class GpsRemoteBleManager(
 
             override fun onScanFailed(errorCode: Int) {
                 Log.e(TAG, "BLE Scan failed: $errorCode")
+                // Told a moment later, when the search may have been stopped or begun anew
+                if (activeScanCallback !== this) return
+                activeScanCallback = null
                 wakeOnNextConnect = false
                 _state.update {
                     it.copy(
