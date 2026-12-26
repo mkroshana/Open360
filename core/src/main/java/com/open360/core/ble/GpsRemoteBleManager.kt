@@ -42,6 +42,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -56,6 +57,8 @@ import java.util.TimeZone
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.coroutines.CoroutineContext
 import kotlin.math.abs
 
 enum class BleConnectionStatus {
@@ -345,7 +348,8 @@ class GpsRemoteBleManager(
 
     @Volatile
     private var attMtu = 23
-    private var activeScanCallback: ScanCallback? = null
+    // The search under way, begun and ended on more than one thread
+    private val activeScan = AtomicReference<ScanCallback?>(null)
     @Volatile
     private var keepAliveJob: Job? = null
     @Volatile
@@ -459,7 +463,8 @@ class GpsRemoteBleManager(
     private var idleLinkJob: Job? = null
 
     // Held while a link's end is taken and while Bluetooth starts to be waited for, as the link's
-    // callback and Bluetooth going off can tell of the same end at the same moment
+    // callback and Bluetooth going off can tell of the same end at the same moment, and for each
+    // step towards linking again (unlessCancelled)
     private val linkLock = Any()
 
     // What Android says of the phone's Bluetooth, dealt with in order and off the main thread,
@@ -659,7 +664,7 @@ class GpsRemoteBleManager(
         if (status == BleConnectionStatus.CONNECTING || status == BleConnectionStatus.CONNECTED) return
         stopScan()
         // Takes the place of a wait for Bluetooth that has just come back
-        reconnectJob?.cancel()
+        synchronized(linkLock) { reconnectJob?.cancel() }
         reconnectPolicy.reset()
 
         _state.update {
@@ -681,7 +686,7 @@ class GpsRemoteBleManager(
 
         val scanCallback = object : ScanCallback() {
             override fun onScanResult(callbackType: Int, result: ScanResult?) {
-                if (activeScanCallback !== this) return
+                if (activeScan.get() !== this) return
                 val device = result?.device ?: return
                 val name = device.name ?: result.scanRecord?.deviceName ?: ""
                 val serviceUuids = result.scanRecord?.serviceUuids?.map { it.uuid }.orEmpty()
@@ -709,8 +714,7 @@ class GpsRemoteBleManager(
             override fun onScanFailed(errorCode: Int) {
                 Log.e(TAG, "BLE Scan failed: $errorCode")
                 // Told a moment later, when the search may have been stopped or begun anew
-                if (activeScanCallback !== this) return
-                activeScanCallback = null
+                if (!activeScan.compareAndSet(this, null)) return
                 wakeOnNextConnect = false
                 _state.update {
                     it.copy(
@@ -724,22 +728,22 @@ class GpsRemoteBleManager(
 
         try {
             // Also add broad scan if filters are empty
-            activeScanCallback = scanCallback
+            activeScan.set(scanCallback)
             scanner.startScan(filters, settings, scanCallback)
         } catch (e: Exception) {
             Log.e(TAG, "Exception starting BLE scan", e)
-            activeScanCallback = null
+            activeScan.set(null)
             _state.update { it.copy(connectionStatus = BleConnectionStatus.DISCONNECTED, lastError = e.message) }
         }
     }
 
     private fun stopScan() {
-        activeScanCallback?.let { stopScan(it) }
+        activeScan.get()?.let { stopScan(it) }
     }
 
     @SuppressLint("MissingPermission")
     private fun stopScan(callback: ScanCallback) {
-        if (activeScanCallback === callback) activeScanCallback = null
+        activeScan.compareAndSet(callback, null)
         try {
             bluetoothAdapter?.bluetoothLeScanner?.stopScan(callback)
         } catch (_: Exception) {}
@@ -902,13 +906,18 @@ class GpsRemoteBleManager(
         }
     }
 
-    /**
-     * Opens the link to [device] again, unless the job this runs on has been cancelled. [disconnect]
-     * cancels it under the same lock, so it either comes first or finds the new link and ends it.
-     */
-    private fun CoroutineScope.linkAgain(device: BluetoothDevice) = synchronized(linkLock) {
-        ensureActive()
+    /** Opens the link to [device] again, unless the job this runs on has been cancelled. */
+    private fun CoroutineScope.linkAgain(device: BluetoothDevice) = coroutineContext.unlessCancelled {
         connectGatt(device, _state.value.deviceName ?: "", isReconnect = true)
+    }
+
+    /**
+     * Runs [step] unless the job this runs on has been cancelled. [disconnect] cancels it under the
+     * same lock, so it either comes first, and [step] does not run, or finds what it did and undoes it.
+     */
+    private inline fun <T> CoroutineContext.unlessCancelled(step: () -> T): T = synchronized(linkLock) {
+        ensureActive()
+        step()
     }
 
     /**
@@ -957,39 +966,47 @@ class GpsRemoteBleManager(
         reconnectJob = scope.launch {
             if (!isBluetoothBackWithin(BLUETOOTH_RESTART_MS)) {
                 // No longer about to be back, which is what makes it a link lost
-                _state.update { it.copy(connectionStatus = BleConnectionStatus.DISCONNECTED, isReconnecting = false) }
+                coroutineContext.unlessCancelled {
+                    _state.update { it.copy(connectionStatus = BleConnectionStatus.DISCONNECTED, isReconnecting = false) }
+                }
                 val recording = _state.value.heldStreamStartAtMs != null
                 if (!isBluetoothBackWithin(if (recording) BLUETOOTH_WAIT_RECORDING_MS else BLUETOOTH_WAIT_MS)) {
                     Log.i(TAG, "Bluetooth has stayed off: no longer waiting for it")
-                    _state.update {
-                        it.copy(
-                            connectionStatus = BleConnectionStatus.DISCONNECTED,
-                            isWaitingForBluetooth = false,
-                            lastError = BLUETOOTH_IS_OFF
-                        )
+                    coroutineContext.unlessCancelled {
+                        _state.update {
+                            it.copy(
+                                connectionStatus = BleConnectionStatus.DISCONNECTED,
+                                isWaitingForBluetooth = false,
+                                lastError = BLUETOOTH_IS_OFF
+                            )
+                        }
                     }
                     return@launch
                 }
             }
             Log.i(TAG, "Bluetooth is back on: looking for the camera")
-            reconnectPolicy.keepTryingUntil(SystemClock.elapsedRealtime() + FIND_AGAIN_MS)
-            _state.update {
-                it.copy(
-                    connectionStatus = BleConnectionStatus.CONNECTING,
-                    isReconnecting = true,
-                    isWaitingForBluetooth = false
-                )
+            coroutineContext.unlessCancelled {
+                reconnectPolicy.keepTryingUntil(SystemClock.elapsedRealtime() + FIND_AGAIN_MS)
+                _state.update {
+                    it.copy(
+                        connectionStatus = BleConnectionStatus.CONNECTING,
+                        isReconnecting = true,
+                        isWaitingForBluetooth = false
+                    )
+                }
             }
             delay(RECONNECT_DELAY_MS)
             if (!bluetoothOn.value) {
                 // Off again at the moment it was found to be back
-                waitForBluetooth()
+                coroutineContext.unlessCancelled { waitForBluetooth() }
                 return@launch
             }
             val device = findAgain()
             if (device == null) {
                 Log.w(TAG, "The camera was not found again")
-                _state.update { it.copy(connectionStatus = BleConnectionStatus.DISCONNECTED, isReconnecting = false) }
+                coroutineContext.unlessCancelled {
+                    _state.update { it.copy(connectionStatus = BleConnectionStatus.DISCONNECTED, isReconnecting = false) }
+                }
                 return@launch
             }
             linkAgain(device)
@@ -1019,7 +1036,7 @@ class GpsRemoteBleManager(
                 seen.complete(device)
             }
         }
-        activeScanCallback = callback
+        currentCoroutineContext().unlessCancelled { activeScan.set(callback) }
         try {
             val scanner = bluetoothAdapter?.bluetoothLeScanner
             if (scanner != null) {
