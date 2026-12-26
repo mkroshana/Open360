@@ -52,6 +52,20 @@ class LinkSharingTest {
     }
 
     @Test
+    fun testALinkTheCameraAnswersOnIsKeptFromOneBeingOpened() {
+        // The watch was given the camera while the phone's Bluetooth was off, and the phone links again by itself
+        val opening = BleCameraState(connectionStatus = BleConnectionStatus.CONNECTING, isReconnecting = true)
+        val linkedCameraOff = linked.copy(isCameraAwake = false)
+        for (other in listOf(opening, linkedCameraOff, looking.copy(isWaking = true))) {
+            assertFalse(LinkSharing.shouldLetGo(linked, from(PeerDevice.PHONE, other), PeerDevice.WATCH, takingLink = false))
+            assertTrue(LinkSharing.shouldLetGo(other, from(PeerDevice.WATCH, linked), PeerDevice.PHONE, takingLink = false))
+        }
+        // With neither answered yet it is the phone's, as before
+        assertTrue(LinkSharing.shouldLetGo(linkedCameraOff, from(PeerDevice.PHONE, opening), PeerDevice.WATCH, takingLink = false))
+        assertFalse(LinkSharing.shouldLetGo(opening, from(PeerDevice.WATCH, linkedCameraOff), PeerDevice.PHONE, takingLink = false))
+    }
+
+    @Test
     fun testARecordingKeepsItsLink() {
         // The watch would otherwise let go, being the watch
         assertFalse(LinkSharing.shouldLetGo(recording, from(PeerDevice.PHONE, linked), PeerDevice.WATCH, takingLink = false))

@@ -25,17 +25,18 @@ object LinkSharing {
 
     /**
      * Whether this app should let go of its link, or stop looking for the camera, as the other app
-     * holds it too, which happens when both are opened at about the same time. The one further
-     * along keeps it, and of two equally far along the phone. A recording keeps its link: a link
-     * opened again would join it late and send its GPS from the start a second time.
+     * holds it too, which happens when both are opened at about the same time, or when one links
+     * again by itself to a camera the other has taken meanwhile. The one further along keeps it,
+     * and of two equally far along the phone. A recording keeps its link: a link opened again
+     * would join it late and send its GPS from the start a second time.
      */
     fun shouldLetGo(own: BleCameraState, peer: PeerSnapshot?, self: PeerDevice, takingLink: Boolean): Boolean {
         if (peer == null || takingLink || !own.holdsLink || !peer.holdsLink) return false
         if (own.isRecording) return false
         if (peer.camera.isRecording) return true
-        val ownOnlyLooking = own.isOnlyLooking
-        val peerOnlyLooking = peer.camera.isOnlyLooking
-        if (ownOnlyLooking != peerOnlyLooking) return ownOnlyLooking
+        val ownProgress = own.linkProgress
+        val peerProgress = peer.camera.linkProgress
+        if (ownProgress != peerProgress) return ownProgress < peerProgress
         return self == PeerDevice.WATCH
     }
 
@@ -49,7 +50,12 @@ object LinkSharing {
             !camera.isCaptureStarting && !camera.isCaptureStopping &&
             !camera.isTakingPhoto && !camera.isWaking && !camera.isReconnecting
 
-    // Scanning, with no link yet and none being opened again
-    private val BleCameraState.isOnlyLooking: Boolean
-        get() = connectionStatus == BleConnectionStatus.SCANNING && !isWaking && !isReconnecting
+    // How far a link has come: 0 only looking for the camera, 2 with the camera answering on it,
+    // 1 anywhere between
+    private val BleCameraState.linkProgress: Int
+        get() = when {
+            connectionStatus == BleConnectionStatus.CONNECTED && isCameraAwake -> 2
+            connectionStatus == BleConnectionStatus.SCANNING && !isWaking && !isReconnecting -> 0
+            else -> 1
+        }
 }
