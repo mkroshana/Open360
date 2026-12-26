@@ -247,7 +247,11 @@ class CameraFileClient(private val channel: CameraCommandChannel) {
                     else -> GpsStartCheckResult.Refused(setReply.status)
                 }
                 else -> {
-                    writeMetadata(path, metadata)
+                    try {
+                        writeMetadata(path, metadata)
+                    } catch (_: IOException) {
+                        // The link has ended, so the clip cannot be read either and counts as not restored
+                    }
                     GpsStartCheckResult.PutBack(restored = metadataHeld(path).contentEquals(metadata))
                 }
             }

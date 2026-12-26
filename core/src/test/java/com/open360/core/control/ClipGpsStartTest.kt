@@ -532,19 +532,26 @@ class ClipGpsStartTest {
         val original = metadata(lastMs + 100L, 20)
         val gps = gpsRecords(baseMs, lastMs)
 
-        // [store] is what the camera keeps of each write in turn, and [setStatus] what it answers to the first
-        suspend fun run(setStatus: Int, store: (Int, ByteArray) -> ByteArray): Triple<GpsStartCheckResult, ByteArray, List<ByteArray>> {
+        // [store] is what the camera keeps of each write in turn, and [setStatus] what it answers to the
+        // first. The link ends as the write [linkEndsAtWrite] goes out
+        suspend fun run(
+            setStatus: Int,
+            linkEndsAtWrite: Int = 0,
+            store: (Int, ByteArray) -> ByteArray
+        ): Triple<GpsStartCheckResult, ByteArray, List<ByteArray>> {
             var held = original
             val written = ArrayList<ByteArray>()
             val result = CameraFileClient(FakeChannel { req ->
+                if (req.command == CameraFileCodec.CMD_SET_FILE_EXTRA) {
+                    written += ProtoReader.first(ProtoReader.parse(req.payload)!!, 3)!!.bytes
+                }
+                if (linkEndsAtWrite in 1..written.size) throw IOException("Broken pipe")
                 when (req.command) {
                     CameraFileCodec.CMD_GET_FILE_EXTRA ->
                         CameraReply(200, if (ProtoReader.first(ProtoReader.parse(req.payload)!!, 2)!!.numeric == 1L) held else gps)
                     Go2BleProtocol.CMD_GET_CURRENT_CAPTURE_STATUS -> idleCaptureReply()
                     CameraFileCodec.CMD_SET_FILE_EXTRA -> {
-                        val sent = ProtoReader.first(ProtoReader.parse(req.payload)!!, 3)!!.bytes
-                        written += sent
-                        held = store(written.size, sent)
+                        held = store(written.size, written.last())
                         CameraReply(if (written.size == 1) setStatus else 200, ByteArray(0))
                     }
                     else -> error("unexpected")
@@ -565,6 +572,9 @@ class ClipGpsStartTest {
         val (result, _, written) = run(200) { _, sent -> sent.copyOf(sent.size / 2) }
         assertEquals(GpsStartCheckResult.PutBack(restored = false), result)
         assertEquals("not tried over and over", 2, written.size)
+
+        val (linkEnded) = run(200, linkEndsAtWrite = 2) { _, sent -> sent.copyOf(sent.size / 2) }
+        assertEquals("the old one could not be written back", GpsStartCheckResult.PutBack(restored = false), linkEnded)
     }
 
     @Test
