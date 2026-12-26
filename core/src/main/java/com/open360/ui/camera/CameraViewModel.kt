@@ -636,8 +636,6 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             peerPhotosFailed += (snapshot.camera.photosFailed - previous.camera.photosFailed).coerceAtLeast(0)
         } else {
             Log.i(TAG, "Open360 is open on the $peerName (link ${snapshot.camera.connectionStatus})")
-            // An app that has just opened hears from this one at once, not at the next heartbeat
-            if (isWorthTelling()) sendSnapshot(ownSnapshot())
         }
         val gps = snapshot.gps
         // A stream handed over from the other device carries on with its fixes, which it keeps
@@ -666,6 +664,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         peerUpdates.value = snapshot
         peerAnswered.complete(Unit)
         coordinateLink()
+        // An app that has just opened hears from this one at once, not at the next heartbeat
+        if (previous == null && isWorthTelling()) sendSnapshot(ownSnapshot())
         showState()
     }
 
@@ -890,6 +890,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         if (LinkSharing.shouldLetGo(bleManager.state.value, other, thisDevice, takingLink = isTakingLink())) {
             Log.i(TAG, "Open360 on the $peerName has the camera link too, so this one lets go of it")
             disconnectBle()
+            // Told at once: while the other app takes this one to be linking still, it lets go of
+            // its own link too, should the camera drop that
+            sendSnapshot(ownSnapshot())
         }
     }
 
