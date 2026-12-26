@@ -72,6 +72,7 @@ import com.open360.core.model.CameraMediaFile
 import com.open360.ui.LowWindow
 import com.open360.ui.besideCutout
 import com.open360.ui.fitWidth
+import com.open360.ui.scrollIfLow
 import com.open360.ui.theme.EaseOutCubic
 import com.open360.ui.theme.TabularFigures
 import com.open360.ui.theme.middleEllipsize
@@ -141,6 +142,7 @@ internal fun CameraFileList(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
+                        .scrollIfLow(lowWindow, rememberScrollState())
                         .padding(32.dp),
                     contentAlignment = Alignment.Center
                 ) {

@@ -534,7 +534,12 @@ private fun CameraWifiTabContent(
     }
 
     if (isLoading && files.isEmpty()) {
-        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .scrollIfLow(lowWindow, rememberScrollState()),
+            contentAlignment = Alignment.Center
+        ) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 LoadingIndicator()
                 Spacer(modifier = Modifier.height(12.dp))
@@ -812,7 +817,12 @@ private fun UsbTabContent(
 ) {
     Column(modifier = Modifier.fillMaxSize()) {
         if (isLoading) {
-            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .scrollIfLow(lowWindow, rememberScrollState()),
+                contentAlignment = Alignment.Center
+            ) {
                 LoadingIndicator()
             }
             return
