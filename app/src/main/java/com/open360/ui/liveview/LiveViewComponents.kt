@@ -44,9 +44,11 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.BatteryChargingFull
@@ -68,6 +70,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -82,6 +85,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -363,8 +368,14 @@ fun LiveViewFullscreenDialog(
     val exitMs = 120
     // Room for each bar's fade on the picture side, left out of the slide so it is as long as the bar's own
     val topRoomPx = with(LocalDensity.current) { HudTopRoom.roundToPx() }
-    val bottomRoom = if (aids.zoom == null) HudBottomFade else 0.dp
+    // The zoom comes with the picture: until then its row is room for what is said in the middle
+    val zoom = aids.zoom.takeIf { state.hasFirstFrame }
+    val bottomRoom = if (zoom == null) HudBottomFade else 0.dp
     val bottomRoomPx = with(LocalDensity.current) { bottomRoom.roundToPx() }
+    // How high the bars are, with that room
+    var topBarPx by remember { mutableIntStateOf(0) }
+    var bottomBarPx by remember { mutableIntStateOf(0) }
+    val betweenBars = Modifier.betweenBars(top = { topBarPx - topRoomPx }, bottom = { bottomBarPx - bottomRoomPx })
 
     Dialog(
         onDismissRequest = { if (!locked) onDismiss() },
@@ -411,50 +422,6 @@ fun LiveViewFullscreenDialog(
 
                 aids.countdownSeconds?.let { PreviewCountdownNumeral(seconds = it) }
 
-                if (!state.hasFirstFrame && state.status != LiveViewStatus.ERROR) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                        modifier = Modifier.padding(24.dp)
-                    ) {
-                        LoadingIndicator(
-                            modifier = Modifier.size(48.dp),
-                            color = Color.White
-                        )
-                        state.statusMessage?.let { msg ->
-                            Text(
-                                text = msg,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = Color.White
-                            )
-                        }
-                    }
-                }
-
-                if (state.status == LiveViewStatus.ERROR) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(14.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(32.dp)
-                    ) {
-                        Text(
-                            text = state.errorMessage ?: "Live preview interrupted",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = Color.White
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Button(onClick = onRetry, shapes = ButtonDefaults.shapes()) {
-                                Text("Retry", maxLines = 1, softWrap = false)
-                            }
-                            OutlinedButton(onClick = onOpenWifiSettings, shapes = ButtonDefaults.shapes()) {
-                                Text("Wi-Fi Settings", color = Color.White, maxLines = 1, softWrap = false)
-                            }
-                        }
-                    }
-                }
-
                 if (locked) {
                     if (isRecording) {
                         Box(
@@ -499,6 +466,7 @@ fun LiveViewFullscreenDialog(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .onSizeChanged { topBarPx = it.height }
                             .hudScrim(fromTop = true, fade = HudTopFade)
                             .statusBarsPadding()
                             .displayCutoutPadding()
@@ -597,6 +565,7 @@ fun LiveViewFullscreenDialog(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .onSizeChanged { bottomBarPx = it.height }
                             .hudScrim(fromTop = false, fade = HudBottomFade)
                             .navigationBarsPadding()
                             .windowInsetsPadding(
@@ -604,13 +573,13 @@ fun LiveViewFullscreenDialog(
                             )
                             .padding(top = bottomRoom)
                     ) {
-                        if (aids.zoom != null) {
+                        if (zoom != null) {
                             Box(
                                 modifier = Modifier.fillMaxWidth(),
                                 contentAlignment = Alignment.Center
                             ) {
                                 PreviewZoomChoices(
-                                    zoom = aids.zoom,
+                                    zoom = zoom,
                                     enabled = aids.zoomEnabled && !aids.zoomBusy,
                                     onZoom = onZoom,
                                     onDark = true
@@ -798,8 +767,71 @@ fun LiveViewFullscreenDialog(
                         }
                     }
                 }
+
+                // What is said in the middle comes after the bars, as its place goes by their heights. Its words
+                // scroll where there is no room for all of them, so that the buttons under them stay in sight
+                if (!state.hasFirstFrame && state.status != LiveViewStatus.ERROR) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = betweenBars.padding(horizontal = 24.dp)
+                    ) {
+                        LoadingIndicator(
+                            modifier = Modifier.size(48.dp),
+                            color = Color.White
+                        )
+                        state.statusMessage?.let { msg ->
+                            Text(
+                                text = msg,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = Color.White,
+                                modifier = Modifier
+                                    .weight(1f, fill = false)
+                                    .verticalScroll(rememberScrollState())
+                            )
+                        }
+                    }
+                }
+
+                if (state.status == LiveViewStatus.ERROR) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                        modifier = betweenBars
+                            .fillMaxWidth()
+                            .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
+                            .padding(horizontal = 32.dp)
+                    ) {
+                        Text(
+                            text = state.errorMessage ?: "Live preview interrupted",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = Color.White,
+                            modifier = Modifier
+                                .weight(1f, fill = false)
+                                .verticalScroll(rememberScrollState())
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Button(onClick = onRetry, shapes = ButtonDefaults.shapes()) {
+                                Text("Retry", maxLines = 1, softWrap = false)
+                            }
+                            OutlinedButton(onClick = onOpenWifiSettings, shapes = ButtonDefaults.shapes()) {
+                                Text("Wi-Fi Settings", color = Color.White, maxLines = 1, softWrap = false)
+                            }
+                        }
+                    }
+                }
             }
         }
+    }
+}
+
+/** In the middle of the screen, or as near to it as the bars leave room, and no higher than what is between them. */
+private fun Modifier.betweenBars(top: () -> Int, bottom: () -> Int): Modifier = layout { measurable, constraints ->
+    val free = (constraints.maxHeight - top() - bottom()).coerceAtLeast(0)
+    val placeable = measurable.measure(constraints.copy(minHeight = 0, maxHeight = free))
+    val middle = (constraints.maxHeight - placeable.height) / 2
+    layout(placeable.width, constraints.maxHeight) {
+        placeable.place(0, middle.coerceIn(top(), top() + free - placeable.height))
     }
 }
 
