@@ -856,7 +856,12 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             // after another closed may, is made again while there is time.
             val linked = withTimeoutOrNull(TAKE_LINK_MS) {
                 bleManager.state.first { link ->
-                    if (link.connectionStatus == BleConnectionStatus.DISCONNECTED && !link.isReconnecting) bleManager.startScanAndConnect()
+                    // One that ended with Bluetooth is opened again by itself, once that is back
+                    if (link.connectionStatus == BleConnectionStatus.DISCONNECTED && !link.isReconnecting &&
+                        !link.isWaitingForBluetooth
+                    ) {
+                        bleManager.startScanAndConnect()
+                    }
                     link.connectionStatus == BleConnectionStatus.CONNECTED && link.isCameraAwake
                 }
             }
