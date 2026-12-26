@@ -2,6 +2,7 @@ package com.open360
 
 import android.Manifest
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.graphics.Color as AndroidColor
@@ -214,6 +215,9 @@ class MainActivity : ComponentActivity() {
         if (!isChangingConfigurations) {
             cameraViewModel.setAppVisible(false)
             liveViewViewModel.stopLiveView()
+            // Full screen ends with it, but Compose is paused by now and closes it only once the app is
+            // back, while Android keeps the orientation it asked for, even when it ends the app meanwhile
+            requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         }
     }
 
