@@ -111,6 +111,12 @@ object CameraFileActions {
         return corrected.filterKeys { it in onPhone }.mapValues { (name, wrongCopy) -> wrongCopy && onPhone.getValue(name) }
     }
 
+    /** The [corrected] clips once the files [onPhone] have been read, which the camera need not be in reach for. */
+    fun correctedAfterReadingPhone(corrected: Map<String, Boolean>, onPhone: List<CameraMediaFile>): Map<String, Boolean> {
+        val copies = onPhone.mapTo(HashSet()) { it.baseNameWithoutExtension }
+        return corrected.mapValues { (name, wrongCopy) -> wrongCopy && name.substringBeforeLast(".") in copies }
+    }
+
     /**
      * The neutral notice shown after one or more clips had a wrong GPS start time corrected on the
      * camera. [corrected] maps each corrected clip's file name to whether a copy from before is on the phone.

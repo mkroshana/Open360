@@ -240,6 +240,13 @@ class CameraFileActionsTest {
     }
 
     @Test
+    fun aCopyDeletedWithTheCameraOutOfReachIsNoLongerAWrongOne() {
+        val corrected = mapOf("VID_1.mp4" to true, "VID_2.mp4" to true, "VID_3.mp4" to false)
+        val left = CameraFileActions.correctedAfterReadingPhone(corrected, listOf(clip(2), clip(3)))
+        assertEquals(mapOf("VID_1.mp4" to false, "VID_2.mp4" to true, "VID_3.mp4" to false), left)
+    }
+
+    @Test
     fun shownNoticeShowsDeleteNoticeFirstThenGpsCorrectionInEitherOrder() {
         val deleteNotice = "Deleted VID_1.mp4 from the camera"
         val correction = mapOf("PRO_VID_2.mp4" to false)

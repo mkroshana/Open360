@@ -449,7 +449,12 @@ class FootageViewModel(application: Application) : AndroidViewModel(application)
     fun loadDownloadedFiles() {
         viewModelScope.launch {
             val list = repository.getLocalFiles()
-            _uiState.update { it.copy(downloadedFiles = list) }
+            _uiState.update {
+                it.copy(
+                    downloadedFiles = list,
+                    gpsStartCorrected = CameraFileActions.correctedAfterReadingPhone(it.gpsStartCorrected, list)
+                )
+            }
         }
     }
 
