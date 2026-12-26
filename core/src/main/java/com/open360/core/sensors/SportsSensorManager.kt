@@ -93,8 +93,10 @@ data class SportsSensorsState(
  * arrived, so a recording's FIT file can be given the readings taken during it.
  *
  * Each saved sensor gets its own link, opened with autoConnect so Android links again whenever
- * it is in range and sending. These are separate from the camera's link. [reconnect] tries a
- * direct link instead, which links within seconds when the sensor is sending.
+ * it is in range and sending. When Android refuses to wait for an address (status 135), a direct
+ * link is tried once instead; if that does not come up, the sensor is left unlinked for [reconnect].
+ * These are separate from the camera's link. [reconnect] tries a direct link instead, which links
+ * within seconds when the sensor is sending.
  *
  * The links end when Bluetooth goes off and are opened again once it is back on.
  */
@@ -127,6 +129,8 @@ class SportsSensorManager(private val context: Context) {
     // Used on the main thread only, where the links' callbacks and Bluetooth going off are told
     // too, so a link cannot be put in after it has ended
     private val links = HashMap<String, Link>()
+    // Sensors whose automatic direct link has been used up, cleared by a reading, endLinks and start
+    private val directTried = HashSet<String>()
     private val lastReadingMs = HashMap<Pair<String, SensorKind>, Long>()
     private var started = false
 
@@ -171,6 +175,7 @@ class SportsSensorManager(private val context: Context) {
                 ContextCompat.RECEIVER_EXPORTED
             )
         }
+        directTried.retainAll(links.keys)
         _state.value.saved.forEach { connect(it.device) }
     }
 
@@ -186,9 +191,11 @@ class SportsSensorManager(private val context: Context) {
      * going away can hold up whoever tells it.
      */
     private fun endLinks() {
+        links.values.forEach { it.cancelRetry() }
         val ends = links.values.map { it::close } + listOfNotNull(endScan, endSearch)
         thread { ends.forEach { it() } }
         links.clear()
+        directTried.clear()
         lastReadingMs.clear()
         endScan = null
         endSearch = null
@@ -304,6 +311,7 @@ class SportsSensorManager(private val context: Context) {
 
     fun remove(address: String) {
         stopLookingFor(address)
+        directTried -= address
         links.remove(address)?.close()
         _state.update { s -> s.copy(saved = s.saved.filterNot { it.device.address == address }) }
         save()
@@ -359,6 +367,7 @@ class SportsSensorManager(private val context: Context) {
         val link = Link(device, remote, direct)
         if (!link.isOpen) return false
         links[device.address] = link
+        if (direct) directTried += device.address
         return true
     }
 
@@ -456,6 +465,7 @@ class SportsSensorManager(private val context: Context) {
     }
 
     private fun record(kind: SensorKind, address: String, value: Int) {
+        directTried -= address
         lastReadingMs[address to kind] = SystemClock.elapsedRealtime()
         addToLog(kind, value)
         _state.update { s ->
@@ -529,13 +539,22 @@ class SportsSensorManager(private val context: Context) {
         val isOpen: Boolean get() = gatt != null
         private val pendingSubscriptions = ArrayDeque<BluetoothGattCharacteristic>()
         private val cadence = CadenceCalculator()
+        private var wasUp = false
+        private val retryWait = Runnable {
+            if (links[device.address] === this && started && isBluetoothOn()) gatt?.connect()
+        }
         @Volatile private var heardFrom = false
 
         init {
             Log.i(TAG, "Linking to ${device.name} (${device.address})${if (direct) " directly" else ""}")
         }
 
+        fun cancelRetry() {
+            handler.removeCallbacks(retryWait)
+        }
+
         fun close() {
+            cancelRetry()
             try {
                 gatt?.disconnect()
                 gatt?.close()
@@ -548,23 +567,46 @@ class SportsSensorManager(private val context: Context) {
                 return
             }
             if (newState == BluetoothProfile.STATE_CONNECTED) {
+                wasUp = true
+                cancelRetry()
                 Log.i(TAG, "${device.name} linked")
                 stopLookingFor(device.address)
                 setConnected(device.address, true)
                 setReconnecting(device.address, false)
                 gatt.discoverServices()
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
-                Log.i(TAG, "${device.name} unlinked, status $status")
+                val cameUp = wasUp
+                wasUp = false
+                cancelRetry()
                 setConnected(device.address, false)
                 setReconnecting(device.address, false)
-                if (!started) return
-                if (direct) {
-                    // A direct link that failed or ended goes back to waiting in the background
-                    links.remove(device.address)?.close()
-                    open(device, remote, direct = false)
-                } else {
-                    // With autoConnect the link is opened again when the sensor is back
-                    gatt.connect()
+                if (!started) {
+                    Log.i(TAG, "${device.name} unlinked, status $status")
+                    return
+                }
+                when (SensorLinkPolicy.onDisconnected(direct, cameUp, status, device.address !in directTried)) {
+                    SensorLinkPolicy.Action.WAIT_AGAIN -> {
+                        Log.i(TAG, "${device.name} unlinked, status $status")
+                        gatt.connect()
+                    }
+                    SensorLinkPolicy.Action.WAIT_LATER -> {
+                        Log.i(TAG, "${device.name} unlinked, status $status; trying again in ${SensorLinkPolicy.RETRY_WAIT_MS / 1000} s")
+                        handler.postDelayed(retryWait, SensorLinkPolicy.RETRY_WAIT_MS)
+                    }
+                    SensorLinkPolicy.Action.OPEN_WAITING -> {
+                        Log.i(TAG, "${device.name} unlinked, status $status")
+                        links.remove(device.address)?.close()
+                        open(device, remote, direct = false)
+                    }
+                    SensorLinkPolicy.Action.OPEN_DIRECT -> {
+                        Log.i(TAG, "${device.name}: Android will not wait for this address (status $status), trying a direct link")
+                        links.remove(device.address)?.close()
+                        open(device, remote, direct = true)
+                    }
+                    SensorLinkPolicy.Action.STOP -> {
+                        Log.i(TAG, "${device.name}: Android will not wait for this address (status $status), leaving it unlinked")
+                        links.remove(device.address)?.close()
+                    }
                 }
             }
         }
