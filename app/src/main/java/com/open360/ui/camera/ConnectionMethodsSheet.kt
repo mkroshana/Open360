@@ -14,13 +14,16 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -36,6 +39,7 @@ import androidx.compose.material.icons.filled.Usb
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.Wifi
+import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
@@ -130,7 +134,13 @@ fun ConnectionMethodsSheet(
         onDismissRequest = onDismiss,
         modifier = Modifier.besideCutout(lowWindow),
         sheetState = sheetState,
-        containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        dragHandle = {
+            BottomSheetDefaults.DragHandle(
+                // 20 dp high in place of 48, with the handle itself still in the middle
+                modifier = if (isTypingIn(lowWindow)) Modifier.height(20.dp).wrapContentHeight(unbounded = true) else Modifier
+            )
+        }
     ) {
         Column(
             modifier = Modifier
@@ -140,47 +150,49 @@ fun ConnectionMethodsSheet(
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 20.dp)
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Connection & Cameras",
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    Text(
-                        text = resolvedModel?.let { "Unofficial companion • ${it.displayName}" }
-                            ?: "Unofficial companion • Auto-detect across ${Insta360CameraModel.entries.size} cameras",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+            if (!isTypingIn(lowWindow)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Connection & Cameras",
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = resolvedModel?.let { "Unofficial companion • ${it.displayName}" }
+                                ?: "Unofficial companion • Auto-detect across ${Insta360CameraModel.entries.size} cameras",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    IconButton(onClick = onRefreshHardware) {
+                        Icon(
+                            imageVector = Icons.Default.Refresh,
+                            contentDescription = "Scan attached USB and Bluetooth devices"
+                        )
+                    }
                 }
-                IconButton(onClick = onRefreshHardware) {
-                    Icon(
-                        imageVector = Icons.Default.Refresh,
-                        contentDescription = "Scan attached USB and Bluetooth devices"
-                    )
-                }
+
+                Spacer(modifier = Modifier.height(12.dp))
+
+                PillSegmentedControl(
+                    options = listOf(
+                        PillSegmentOption(label = "Transports"),
+                        PillSegmentOption(label = "Cameras (${Insta360CameraModel.entries.size})")
+                    ),
+                    selectedIndex = selectedTab,
+                    onSelect = { selectedTab = it },
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Spacer(modifier = Modifier.height(14.dp))
             }
-
-            Spacer(modifier = Modifier.height(12.dp))
-
-            PillSegmentedControl(
-                options = listOf(
-                    PillSegmentOption(label = "Transports"),
-                    PillSegmentOption(label = "Cameras (${Insta360CameraModel.entries.size})")
-                ),
-                selectedIndex = selectedTab,
-                onSelect = { selectedTab = it },
-                modifier = Modifier.fillMaxWidth()
-            )
-
-            Spacer(modifier = Modifier.height(14.dp))
 
             if (selectedTab == 0) {
                 TransportsListContent(
@@ -215,6 +227,14 @@ fun ConnectionMethodsSheet(
         }
     }
 }
+
+/**
+ * Whether the keyboard is open in a [lowWindow], as on a phone on its side. What it leaves of one is not
+ * much more than a text field and its buttons take, so what is above the list makes room for them.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun isTypingIn(lowWindow: LowWindow?): Boolean = lowWindow != null && WindowInsets.isImeVisible
 
 @Composable
 private fun TransportsListContent(
