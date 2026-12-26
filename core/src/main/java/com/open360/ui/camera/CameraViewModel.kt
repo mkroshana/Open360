@@ -611,7 +611,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 } else {
                     now - lastSentAtMs >= PEER_IDLE_HEARTBEAT_MS
                 }
-                if (isWorthTelling() && due) {
+                // An app off screen says so as well when its link has ended, or the other would go on
+                // taking it to hold the link until it had been quiet for a while
+                if ((isWorthTelling() || lastSent?.holdsLink == true) && due) {
                     sendSnapshot(ownSnapshot())
                     lastSent = snapshot
                     lastSentAtMs = now
