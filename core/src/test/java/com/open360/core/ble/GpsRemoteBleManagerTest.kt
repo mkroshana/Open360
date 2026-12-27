@@ -525,8 +525,12 @@ class GpsRemoteBleManagerTest {
     /** Asserts how many GPS records are waiting. The writer, with no link to write on, puts back what it takes. */
     private fun assertWaiting(expected: Int, manager: GpsRemoteBleManager) {
         val giveUpAt = System.nanoTime() + 2_000_000_000L
-        while (manager.gpsBacklog() != expected && System.nanoTime() < giveUpAt) Thread.sleep(5)
-        assertEquals(expected, manager.gpsBacklog())
+        var waiting = manager.gpsBacklog()
+        while (waiting != expected && System.nanoTime() < giveUpAt) {
+            Thread.sleep(5)
+            waiting = manager.gpsBacklog()
+        }
+        assertEquals(expected, waiting)
     }
 
     private fun captureStatus(captureState: Int) =
