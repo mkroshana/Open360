@@ -1316,13 +1316,14 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
      * the one shown, this one's GPS is paused and the processor let sleep, on screen too. On the
      * watch the dimmed remote stays up for as long as the phone holds the link, and with its GPS
      * and wake lock kept on it used them all that time for nothing. A link moved here starts GPS
-     * again, with a fix some seconds later.
+     * again, with a fix some seconds later. One being moved away keeps it on until the other device
+     * has the camera: a recording that comes back here is carried on with this device's fixes.
      */
     private fun updateWaitingForCamera() {
         val ble = _uiState.value.bleState
         val cameraOff = ble.isLinkIdle && !ble.isCameraAwake && ble.gpsStreamStartAtMs == null
         // Kept on for a little after a recording was handed to the other device (RELAY_FIXES_MS)
-        val waiting = (linkedThrough && !isRelayingFixes()) || (!appVisible && cameraOff)
+        val waiting = (linkedThrough && !movingLink && !isRelayingFixes()) || (!appVisible && cameraOff)
         if (waiting == waitingForCamera) return
         waitingForCamera = waiting
         if (waiting) {
