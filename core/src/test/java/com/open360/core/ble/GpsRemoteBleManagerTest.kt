@@ -514,8 +514,6 @@ class GpsRemoteBleManagerTest {
         manager.onCameraSilent()
         assertFalse(manager.state.value.isCameraAwake)
         assertTrue(manager.shouldReconnect())
-        // A link the camera has not answered on is left as it is
-        assertFalse(manager.shouldReconnect())
     }
 
     private fun addGpsRecords(manager: GpsRemoteBleManager, count: Int) = repeat(count) {
@@ -698,8 +696,8 @@ class GpsRemoteBleManagerTest {
     private fun field(name: String) =
         GpsRemoteBleManager::class.java.getDeclaredField(name).apply { isAccessible = true }
 
-    /** Whether the link has been opened again by the app itself. */
-    private fun isOpenedAgain(manager: GpsRemoteBleManager) = field("linkIsReconnect").getBoolean(manager)
+    /** Whether a link has been opened since, which is what gives the camera its name. */
+    private fun isOpenedAgain(manager: GpsRemoteBleManager) = manager.state.value.deviceName != null
 
     @Test
     fun bluetoothGoingOffEndsTheLinkAndKeepsTheRecordingsGps() = runTest {
@@ -836,6 +834,63 @@ class GpsRemoteBleManagerTest {
     private fun tell(manager: GpsRemoteBleManager, what: BluetoothGattCallback.(BluetoothGatt) -> Unit) =
         (field("gattCallback").get(manager) as BluetoothGattCallback).what(field("activeGatt").get(manager) as BluetoothGatt)
 
+    /** A link that ends before the camera has answered is tried again from now on, or no longer. */
+    private fun setTimeToTry(manager: GpsRemoteBleManager, left: Boolean) =
+        // The clock stands at 0 in these tests
+        (field("reconnectPolicy").get(manager) as ReconnectPolicy).keepTryingUntil(if (left) 1L else 0L)
+
+    private fun turnAway(manager: GpsRemoteBleManager) =
+        tell(manager) { onConnectionStateChange(it, 147, BluetoothProfile.STATE_DISCONNECTED) }
+
+    /** As Wake Up leaves it while its link is being opened. */
+    private fun beginWakeUp(manager: GpsRemoteBleManager) {
+        field("wakeOnNextConnect").setBoolean(manager, true)
+        @Suppress("UNCHECKED_CAST")
+        (field("_state").get(manager) as MutableStateFlow<BleCameraState>).update { it.copy(isWaking = true) }
+    }
+
+    private fun isWakeUpLeft(manager: GpsRemoteBleManager) =
+        field("wakeOnNextConnect").getBoolean(manager) || manager.state.value.isWaking
+
+    @Test
+    fun aLinkTheCameraTurnsAwayIsOpenedAgainWhileThereIsTime() = runTest {
+        val manager = linkedManager()
+        setTimeToTry(manager, left = true)
+        turnAway(manager)
+        val trying = manager.state.value
+        assertEquals(BleConnectionStatus.CONNECTING, trying.connectionStatus)
+        assertTrue(trying.isReconnecting)
+        assertFalse(isOpenedAgain(manager))
+        advanceTimeBy(1_001L)
+        assertTrue(isOpenedAgain(manager))
+        manager.close()
+    }
+
+    @Test
+    fun aLinkTheCameraTurnsAwayIsGivenUpOnceItsTimeIsOver() = runTest {
+        val manager = linkedManager()
+        setTimeToTry(manager, left = false)
+        turnAway(manager)
+        advanceTimeBy(60_000L)
+        assertEquals(BleConnectionStatus.DISCONNECTED, manager.state.value.connectionStatus)
+        assertFalse(manager.state.value.isReconnecting)
+        assertFalse(isOpenedAgain(manager))
+        manager.close()
+    }
+
+    @Test
+    fun aLinkToBeTriedAgainIsNotOnceTheUserHasStoppedIt() = runTest {
+        val manager = linkedManager()
+        setTimeToTry(manager, left = true)
+        turnAway(manager)
+        advanceTimeBy(500L)
+        manager.disconnect()
+        advanceTimeBy(60_000L)
+        assertEquals(BleConnectionStatus.DISCONNECTED, manager.state.value.connectionStatus)
+        assertFalse(isOpenedAgain(manager))
+        manager.close()
+    }
+
     @Test
     fun aLinkThatEndsWhileItsServicesAreReadCountsAsOneThatDropped() = runTest {
         val manager = linkedManager()
@@ -856,6 +911,7 @@ class GpsRemoteBleManagerTest {
     @Test
     fun aLinkWhoseServicesCannotBeReadSaysWhyWhenItIsNotOpenedAgain() = runTest {
         val manager = linkedManager()
+        setTimeToTry(manager, left = false)
         tell(manager) { onServicesDiscovered(it, 129) }
         val ended = manager.state.value
         assertEquals(BleConnectionStatus.DISCONNECTED, ended.connectionStatus)
@@ -865,20 +921,49 @@ class GpsRemoteBleManagerTest {
     }
 
     @Test
+    fun aWakeUpGoesOnWithTheLinkOpenedAgainForIt() = runTest {
+        val manager = linkedManager()
+        setTimeToTry(manager, left = true)
+        beginWakeUp(manager)
+        turnAway(manager)
+        advanceTimeBy(1_001L)
+        assertTrue(isOpenedAgain(manager))
+        assertTrue(field("wakeOnNextConnect").getBoolean(manager))
+        assertTrue(manager.state.value.isWaking)
+        manager.close()
+    }
+
+    @Test
     fun aWakeUpEndsWithItsLink() = runTest {
-        // Turned away by the camera, and with Bluetooth going off
+        // Given up, with Bluetooth going off, also between two tries, and stopped between them
         val endings = listOf<(GpsRemoteBleManager) -> Unit>(
-            { manager -> tell(manager) { onConnectionStateChange(it, 147, BluetoothProfile.STATE_DISCONNECTED) } },
-            { manager -> manager.onBluetoothOff() }
+            { setTimeToTry(it, left = false); turnAway(it) },
+            { it.onBluetoothOff() },
+            { turnAway(it); it.onBluetoothOff() },
+            { turnAway(it); it.disconnect() }
         )
         for (end in endings) {
             val manager = linkedManager()
-            field("wakeOnNextConnect").setBoolean(manager, true)
+            setTimeToTry(manager, left = true)
+            beginWakeUp(manager)
             end(manager)
             // Left over, it would switch the camera on over the next link
-            assertFalse(field("wakeOnNextConnect").getBoolean(manager))
+            assertFalse(isWakeUpLeft(manager))
             manager.close()
         }
+    }
+
+    @Test
+    fun aWakeUpIsOverOnceTheCameraHasAnswered() = runTest {
+        // It is on, and its link drops a moment later: the link opened again is only to link
+        val manager = linkedManager()
+        setTimeToTry(manager, left = true)
+        beginWakeUp(manager)
+        manager.handleIncomingNotification(videoStarting)
+        turnAway(manager)
+        assertTrue(manager.state.value.isReconnecting)
+        assertFalse(isWakeUpLeft(manager))
+        manager.close()
     }
 
     @Test

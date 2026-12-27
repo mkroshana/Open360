@@ -2,6 +2,7 @@ package com.open360.core.ble
 
 import com.open360.core.ble.ReconnectPolicy.Action
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Test
 
 class ReconnectPolicyTest {
@@ -11,28 +12,35 @@ class ReconnectPolicyTest {
     @Test
     fun testADropSoonAfterTheCameraAnsweredIsReconnected() {
         // As on 2026-10-15: the camera answered, and the link timed out 7 s later
-        assertEquals(Action.RECONNECT, policy().onDrop(nowMs = 107_000L, answeredAtMs = 100_000L, linkWasReconnect = false))
+        assertEquals(Action.RECONNECT, policy().onDrop(nowMs = 107_000L, answeredAtMs = 100_000L))
     }
 
     @Test
     fun testADropAfterTheLinkHeldIsLeftAlone() {
-        assertEquals(Action.STAY_DISCONNECTED, policy().onDrop(nowMs = 171_000L, answeredAtMs = 100_000L, linkWasReconnect = false))
+        assertEquals(Action.STAY_DISCONNECTED, policy().onDrop(nowMs = 171_000L, answeredAtMs = 100_000L))
     }
 
     @Test
-    fun testALinkOnWhichTheCameraNeverAnsweredIsLeftAlone() {
-        // A link to a camera that is off, opened from the app
-        assertEquals(Action.STAY_DISCONNECTED, policy().onDrop(nowMs = 100_000L, answeredAtMs = null, linkWasReconnect = false))
+    fun testALinkTheCameraTurnsAwayIsTriedForATimeHoweverOftenThatHappens() {
+        val policy = policy()
+        policy.keepTryingUntil(140_000L)
+        // Turned away every second, more often than the three tries a drop gets
+        repeat(20) {
+            assertEquals(Action.RECONNECT, policy.onDrop(nowMs = 101_000L + it * 1000L, answeredAtMs = null))
+        }
+        assertNull(policy.reconnectsLeft)
+        assertEquals(Action.RECONNECT, policy.onDrop(nowMs = 139_999L, answeredAtMs = null))
+        assertEquals(Action.GIVE_UP, policy.onDrop(nowMs = 140_000L, answeredAtMs = null))
     }
 
     @Test
     fun testACameraThatIsGoneIsTriedThreeTimesInAll() {
         val policy = policy()
-        assertEquals(Action.RECONNECT, policy.onDrop(nowMs = 105_000L, answeredAtMs = 100_000L, linkWasReconnect = false))
+        assertEquals(Action.RECONNECT, policy.onDrop(nowMs = 105_000L, answeredAtMs = 100_000L))
         // Each reconnection fails before the camera answers
-        assertEquals(Action.RECONNECT, policy.onDrop(nowMs = 136_000L, answeredAtMs = null, linkWasReconnect = true))
-        assertEquals(Action.RECONNECT, policy.onDrop(nowMs = 167_000L, answeredAtMs = null, linkWasReconnect = true))
-        assertEquals(Action.GIVE_UP, policy.onDrop(nowMs = 198_000L, answeredAtMs = null, linkWasReconnect = true))
+        assertEquals(Action.RECONNECT, policy.onDrop(nowMs = 136_000L, answeredAtMs = null))
+        assertEquals(Action.RECONNECT, policy.onDrop(nowMs = 167_000L, answeredAtMs = null))
+        assertEquals(Action.GIVE_UP, policy.onDrop(nowMs = 198_000L, answeredAtMs = null))
         assertEquals(0, policy.reconnectsLeft)
     }
 
@@ -41,63 +49,51 @@ class ReconnectPolicyTest {
         val policy = policy()
         var answeredAt = 100_000L
         repeat(3) {
-            assertEquals(Action.RECONNECT, policy.onDrop(nowMs = answeredAt + 5_000L, answeredAtMs = answeredAt, linkWasReconnect = it > 0))
+            assertEquals(Action.RECONNECT, policy.onDrop(nowMs = answeredAt + 5_000L, answeredAtMs = answeredAt))
             answeredAt += 10_000L
         }
-        assertEquals(Action.GIVE_UP, policy.onDrop(nowMs = answeredAt + 5_000L, answeredAtMs = answeredAt, linkWasReconnect = true))
+        assertEquals(Action.GIVE_UP, policy.onDrop(nowMs = answeredAt + 5_000L, answeredAtMs = answeredAt))
     }
 
     @Test
     fun testALinkThatHeldMakesTheReconnectionsAvailableAgain() {
         val policy = policy()
-        policy.onDrop(nowMs = 105_000L, answeredAtMs = 100_000L, linkWasReconnect = false)
-        policy.onDrop(nowMs = 115_000L, answeredAtMs = 110_000L, linkWasReconnect = true)
+        policy.onDrop(nowMs = 105_000L, answeredAtMs = 100_000L)
+        policy.onDrop(nowMs = 115_000L, answeredAtMs = 110_000L)
         assertEquals(1, policy.reconnectsLeft)
         // The next link held for ten minutes before it dropped
-        assertEquals(Action.STAY_DISCONNECTED, policy.onDrop(nowMs = 720_000L, answeredAtMs = 120_000L, linkWasReconnect = true))
+        assertEquals(Action.STAY_DISCONNECTED, policy.onDrop(nowMs = 720_000L, answeredAtMs = 120_000L))
         assertEquals(3, policy.reconnectsLeft)
     }
 
     @Test
     fun testConnectingFromTheAppMakesTheReconnectionsAvailableAgain() {
         val policy = policy()
-        repeat(3) { policy.onDrop(nowMs = 105_000L, answeredAtMs = 100_000L, linkWasReconnect = false) }
+        repeat(3) { policy.onDrop(nowMs = 105_000L, answeredAtMs = 100_000L) }
         assertEquals(0, policy.reconnectsLeft)
-        policy.reset()
-        assertEquals(Action.RECONNECT, policy.onDrop(nowMs = 205_000L, answeredAtMs = 200_000L, linkWasReconnect = false))
+        policy.keepTryingUntil(215_000L)
+        assertEquals(Action.RECONNECT, policy.onDrop(nowMs = 225_000L, answeredAtMs = 205_000L))
+        assertEquals(2, policy.reconnectsLeft)
     }
 
     @Test
-    fun testAfterBluetoothWasOffTheCameraIsTriedForATimeHoweverOftenItTurnsTheLinkAway() {
+    fun testOnceTheCameraHasAnsweredTheReconnectionsAreCounted() {
         val policy = policy()
         policy.keepTryingUntil(140_000L)
-        // Turned away every second, more often than the three tries a drop gets
-        repeat(20) {
-            assertEquals(Action.RECONNECT, policy.onDrop(nowMs = 101_000L + it * 1000L, answeredAtMs = null, linkWasReconnect = true))
-        }
-        assertEquals(Action.RECONNECT, policy.onDrop(nowMs = 139_999L, answeredAtMs = null, linkWasReconnect = true))
-        assertEquals(Action.GIVE_UP, policy.onDrop(nowMs = 140_000L, answeredAtMs = null, linkWasReconnect = true))
+        // Turned away once, answered at 103 s, dropped at 108 s, and gone from then on
+        assertEquals(Action.RECONNECT, policy.onDrop(nowMs = 101_000L, answeredAtMs = null))
+        assertEquals(Action.RECONNECT, policy.onDrop(nowMs = 108_000L, answeredAtMs = 103_000L))
+        assertEquals(Action.RECONNECT, policy.onDrop(nowMs = 110_000L, answeredAtMs = null))
+        assertEquals(Action.RECONNECT, policy.onDrop(nowMs = 112_000L, answeredAtMs = null))
+        assertEquals(Action.GIVE_UP, policy.onDrop(nowMs = 114_000L, answeredAtMs = null))
     }
 
     @Test
-    fun testOnceTheCameraHasAnsweredTheReconnectionsAreCountedAgain() {
+    fun testALinkThatHeldEndsTheTimeItWasGiven() {
         val policy = policy()
+        // Bluetooth was off during a recording: the camera answers again and the link holds
         policy.keepTryingUntil(140_000L)
-        // Answered at 103 s, dropped at 108 s, and gone from then on
-        assertEquals(Action.RECONNECT, policy.onDrop(nowMs = 108_000L, answeredAtMs = 103_000L, linkWasReconnect = true))
-        assertEquals(Action.RECONNECT, policy.onDrop(nowMs = 110_000L, answeredAtMs = null, linkWasReconnect = true))
-        assertEquals(Action.RECONNECT, policy.onDrop(nowMs = 112_000L, answeredAtMs = null, linkWasReconnect = true))
-        assertEquals(Action.GIVE_UP, policy.onDrop(nowMs = 114_000L, answeredAtMs = null, linkWasReconnect = true))
-    }
-
-    @Test
-    fun testConnectingFromTheAppEndsTheTimeGivenAfterBluetoothWasOff() {
-        val policy = policy()
-        policy.keepTryingUntil(140_000L)
-        policy.reset()
-        // A link opened from the app that fails is left alone, as ever
-        assertEquals(Action.STAY_DISCONNECTED, policy.onDrop(nowMs = 105_000L, answeredAtMs = null, linkWasReconnect = false))
-        repeat(3) { assertEquals(Action.RECONNECT, policy.onDrop(nowMs = 106_000L, answeredAtMs = null, linkWasReconnect = true)) }
-        assertEquals(Action.GIVE_UP, policy.onDrop(nowMs = 107_000L, answeredAtMs = null, linkWasReconnect = true))
+        assertEquals(Action.STAY_DISCONNECTED, policy.onDrop(nowMs = 180_000L, answeredAtMs = 110_000L))
+        assertEquals(3, policy.reconnectsLeft)
     }
 }
