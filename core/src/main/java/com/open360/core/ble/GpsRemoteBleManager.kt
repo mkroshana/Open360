@@ -1113,7 +1113,9 @@ class GpsRemoteBleManager(
                 coroutineContext.unlessCancelled { waitForBluetooth() }
                 return@launch
             }
-            val device = findAgain()
+            // Looked for in two goes, as Android does not tell an app that it refuses a scan for
+            // being one too many, as once Bluetooth has gone off and on again and again
+            val device = findAgain(FILTERED_SCAN_MS) ?: findAgain(FIND_AGAIN_MS - FILTERED_SCAN_MS)
             if (device == null) {
                 Log.w(TAG, "The camera was not found again")
                 coroutineContext.unlessCancelled {
@@ -1135,7 +1137,7 @@ class GpsRemoteBleManager(
      * stops one that is not while the screen is off. Null when the camera is not seen in time.
      */
     @SuppressLint("MissingPermission")
-    private suspend fun findAgain(): BluetoothDevice? {
+    private suspend fun findAgain(timeoutMs: Long): BluetoothDevice? {
         val device = linkedDevice ?: return null
         val seen = CompletableDeferred<BluetoothDevice>()
         val callback = object : ScanCallback() {
@@ -1164,7 +1166,7 @@ class GpsRemoteBleManager(
             seen.complete(device)
         }
         try {
-            return withTimeoutOrNull(FIND_AGAIN_MS) { seen.await() }
+            return withTimeoutOrNull(timeoutMs) { seen.await() }
         } finally {
             // Its own scan, also when a disconnect found it not yet begun and so not to be stopped
             stopScan(callback)
