@@ -298,6 +298,11 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     // The camera's mode as last reported, so the Video and Photo choice follows each new report
     private var followedSubModes: Go2BleProtocol.SubModes? = null
     private var backgroundServiceRunning = false
+    // Android has not let the service start, or not into the foreground, with the app off screen:
+    // it is not asked again until the app is next on screen
+    private var backgroundServiceRefused = false
+    private var serviceStartedOnScreen = false
+    private val onServiceRefused: () -> Unit = { onBackgroundServiceRefused() }
 
     // Whether the app is on screen, and whether it is off screen with a link to a camera that is
     // off, when GPS is paused and the processor may sleep (updateWaitingForCamera)
@@ -319,6 +324,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     init {
         if (showsCameraInNotification) GpsTrackerService.onShutterAction = notificationShutter
+        GpsTrackerService.onRefused = onServiceRefused
 
         // The GO 3S has not connected to a phone advertising as the GPS Remote, so the GATT server
         // is not started here. The app connects out to the camera and uploads GPS over that link.
@@ -1127,11 +1133,13 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             }
             return
         }
+        if (wanted && backgroundServiceRefused) return
 
         try {
             if (wanted) {
                 // Android refuses a location service to an app without the permission
                 if (!gpsEngine.hasLocationPermission()) return
+                serviceStartedOnScreen = appVisible
                 GpsTrackerService.start(getApplication(), holdAwake = !waitingForCamera, text = text)
                 serviceText = text
             } else {
@@ -1142,6 +1150,21 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             updateNotification()
         } catch (e: Exception) {
             Log.w(TAG, "Could not ${if (wanted) "start" else "stop"} the background service", e)
+            if (wanted) backgroundServiceRefused = !appVisible
+        }
+    }
+
+    /**
+     * The service has not been let into the foreground and has stopped. Off screen it would be
+     * refused each time, so it waits for the app to be on screen again, where it is let in.
+     */
+    private fun onBackgroundServiceRefused() {
+        backgroundServiceRunning = false
+        backgroundServiceRefused = true
+        // On screen again before the refusal was heard
+        if (appVisible && !serviceStartedOnScreen) {
+            backgroundServiceRefused = false
+            updateBackgroundService()
         }
     }
 
@@ -1209,6 +1232,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             CameraAlertNotifications.cancelAll(getApplication())
         }
         updateWaitingForCamera()
+        if (visible) {
+            backgroundServiceRefused = false
+            updateBackgroundService()
+        }
     }
 
     /**
@@ -1461,6 +1488,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         recordingTimerJob?.cancel()
         gpsStreamJob?.cancel()
         if (GpsTrackerService.onShutterAction === notificationShutter) GpsTrackerService.onShutterAction = null
+        if (GpsTrackerService.onRefused === onServiceRefused) GpsTrackerService.onRefused = null
         if (backgroundServiceRunning) {
             try {
                 GpsTrackerService.stop(getApplication())

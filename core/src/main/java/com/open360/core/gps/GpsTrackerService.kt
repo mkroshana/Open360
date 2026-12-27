@@ -115,6 +115,13 @@ class GpsTrackerService : Service() {
         @Volatile
         var onShutterAction: (() -> Unit)? = null
 
+        /**
+         * Told when Android has not let the service into the foreground, as it may not with the
+         * app off screen: the service has then stopped. Set by whoever starts it.
+         */
+        @Volatile
+        var onRefused: (() -> Unit)? = null
+
         /** Re-applies the foreground service types (e.g. adding health when watch HR turns on). */
         fun refreshServiceTypes(context: Context, text: String) {
             val intent = Intent(context, GpsTrackerService::class.java).apply {
@@ -197,10 +204,11 @@ class GpsTrackerService : Service() {
         when (intent?.action) {
             ACTION_START_TRACKING -> {
                 startForegroundTracking(intent.getStringExtra(EXTRA_TEXT).orEmpty())
-                holdAwake(intent.getBooleanExtra(EXTRA_HOLD_AWAKE, true))
+                if (inForeground) holdAwake(intent.getBooleanExtra(EXTRA_HOLD_AWAKE, true))
             }
             ACTION_SET_HOLD_AWAKE -> {
-                holdAwake(intent.getBooleanExtra(EXTRA_HOLD_AWAKE, true))
+                // Sent before the service was heard to be refused, it would be held for nothing
+                if (inForeground) holdAwake(intent.getBooleanExtra(EXTRA_HOLD_AWAKE, true))
             }
             ACTION_SET_TEXT -> {
                 if (inForeground) {
@@ -235,17 +243,32 @@ class GpsTrackerService : Service() {
 
     override fun onBind(intent: Intent?): IBinder = binder
 
+    /**
+     * Takes the service into the foreground, or applies its types again. With the app off screen
+     * Android can let the service start and still refuse it this, as on a watch whose phone has
+     * just linked to the camera. The service then stops, which Android allows as the call counts
+     * as made, and the app goes on without it.
+     */
     private fun startForegroundTracking(text: String) {
         val notification = buildNotification(text)
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(
-                NOTIFICATION_ID,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION or extraServiceTypes()
-            )
-        } else {
-            startForeground(NOTIFICATION_ID, notification)
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(
+                    NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION or extraServiceTypes()
+                )
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
+            }
+        } catch (e: Exception) {
+            // One in the foreground already stays there as it is
+            Log.w(TAG, "Not let into the foreground: ${e.message}")
+            if (inForeground) return
+            stopSelf()
+            onRefused?.invoke()
+            return
         }
 
         inForeground = true
