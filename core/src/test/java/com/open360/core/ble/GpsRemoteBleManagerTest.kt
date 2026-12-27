@@ -907,6 +907,32 @@ class GpsRemoteBleManagerTest {
     }
 
     @Test
+    fun bluetoothGoingOffAsADroppedLinkIsToBeOpenedAgainIsWaitedFor() = runTest {
+        // Dealt with just before the link is opened again, or on the way to it
+        @Suppress("UNCHECKED_CAST")
+        val goingOff = listOf<(GpsRemoteBleManager) -> Unit>(
+            { it.onBluetoothOff() },
+            { (field("bluetoothOn").get(it) as MutableStateFlow<Boolean>).value = false }
+        )
+        for (goesOff in goingOff) {
+            val manager = linkedManager()
+            goesOff(manager)
+            // What is left to be done for the dropped link, on the thread that was told of its end
+            GpsRemoteBleManager::class.java.getDeclaredMethod("reconnect", BluetoothDevice::class.java)
+                .apply { isAccessible = true }.invoke(manager, field("linkedDevice").get(manager))
+            advanceTimeBy(5_000L)
+            assertTrue(manager.state.value.isWaitingForBluetooth)
+            assertFalse(isOpenedAgain(manager))
+
+            manager.onBluetoothOn()
+            advanceTimeBy(1_001L)
+            assertTrue(isOpenedAgain(manager))
+            assertFalse(manager.state.value.isWaitingForBluetooth)
+            manager.close()
+        }
+    }
+
+    @Test
     fun commandChannelLimitIsOneNotificationLessTheHeaders() {
         val (manager, _) = createManager()
         // Before the MTU is raised from 23 nothing fits

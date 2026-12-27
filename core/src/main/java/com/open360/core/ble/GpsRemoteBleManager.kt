@@ -897,12 +897,19 @@ class GpsRemoteBleManager(
 
     /** Opens the link to [device] again, a moment after it dropped. */
     private fun reconnect(device: BluetoothDevice) {
-        Log.i(TAG, "Reconnecting to the camera, ${reconnectPolicy.reconnectsLeft} more tries left after this one")
-        reconnectJob?.cancel()
-        reconnectJob = scope.launch {
-            // Lets the Bluetooth stack finish with the old link first
-            delay(RECONNECT_DELAY_MS)
-            linkAgain(device)
+        synchronized(linkLock) {
+            if (!bluetoothOn.value) {
+                // It has gone off since the link ended, and may be waited for already
+                if (!_state.value.isWaitingForBluetooth) waitForBluetooth()
+                return
+            }
+            Log.i(TAG, "Reconnecting to the camera, ${reconnectPolicy.reconnectsLeft} more tries left after this one")
+            reconnectJob?.cancel()
+            reconnectJob = scope.launch {
+                // Lets the Bluetooth stack finish with the old link first
+                delay(RECONNECT_DELAY_MS)
+                linkAgain(device)
+            }
         }
     }
 
