@@ -43,6 +43,10 @@ data class PeerSnapshot(
 val BleCameraState.holdsLink: Boolean
     get() = connectionStatus != BleConnectionStatus.DISCONNECTED || isReconnecting || isWaking
 
+/** Whether the camera is answering on this link. */
+val BleCameraState.hasCamera: Boolean
+    get() = connectionStatus == BleConnectionStatus.CONNECTED && isCameraAwake
+
 /**
  * A recording's GPS stream, handed over with its link so that the device taking the link carries
  * it on from the next record, instead of joining the recording late and sending it from the start

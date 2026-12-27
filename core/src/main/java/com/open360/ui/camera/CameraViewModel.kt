@@ -40,6 +40,7 @@ import com.open360.core.peer.PeerMessages
 import com.open360.core.peer.PeerSnapshot
 import com.open360.core.peer.StreamHandover
 import com.open360.core.peer.TrackHandover
+import com.open360.core.peer.hasCamera
 import com.open360.core.peer.holdsLink
 import java.util.UUID
 import kotlinx.coroutines.CompletableDeferred
@@ -145,6 +146,19 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         // and at times for several seconds after, so nine moves took 8.3 to 22 s (2026-10-25).
         private const val TAKE_LINK_MS = 40_000L
         private const val MOVE_LINK_MS = 45_000L
+        // One that is still up this long after it was let go of is kept by another app here, which
+        // may keep it for as long as it likes, and the camera takes no other until then (Google's
+        // Find Hub on the watch, 2026-12-27). It ends 4 s after this app lets go otherwise, and up
+        // to 5 s later when the camera has gone out of reach just then.
+        private const val LINK_ENDS_WITHIN_MS = 10_000L
+        // How long this app tries to link again when the other did not take the link
+        private const val LINK_AGAIN_MS = 20_000L
+        // While this app links to a camera the other had, or it had itself, a moment ago: how often
+        // it looks how that goes, how long it waits before it looks for the camera once more, and
+        // from when on the other's word counts that it has the camera, as its last may be from before
+        private const val LINK_POLL_MS = 100L
+        private const val LINK_RETRY_MS = 1000L
+        private const val PEER_SETTLE_MS = 2000L
 
         // A recording moved with its link (StreamHandover): the records already made are given
         // this long to go out, and the last write a little longer, before the link is let go. The
@@ -161,6 +175,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         // A stream handed over is dropped when the new link has been up this long without the
         // camera saying it is recording, as when the recording was stopped during the move
         private const val RESUME_WAIT_FOR_RECORDING_MS = 5000L
+        // A recording that began this much later than the next record handed over is another one
+        private const val SAME_RECORDING_MS = 3000L
 
         private const val SERVICE_TEXT_OWN_LINK = "GPS is sent to the camera while recording"
         private const val SERVICE_TEXT_NO_BLUETOOTH = "Bluetooth is off. Turn it on to link again."
@@ -249,7 +265,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     // Set from letting go of the link to move it until the other app has it, or this one has it back
     private var movingLink = false
     private var moveJob: Job? = null
-    // Until when this app is taking over a link the other app let go of, 0 when it is not
+    // Until when this app is taking over a link the other app let go of, or linking again after
+    // that one did not take it, 0 when it is not
     private var takingLinkUntilMs = 0L
     private var takeJob: Job? = null
     private var moveStartedAtMs = 0L
@@ -285,6 +302,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         var hasOwnFix = false
         // The other device's fixes as it took them, for this device's GPX and FIT
         val relayedFixes = ArrayList<GpsFix>()
+
+        /** Whether the recording that began at [startUtcMs] is the one handed over, not a later one. */
+        fun isOf(startUtcMs: Long): Boolean = startUtcMs <= handover.nextMomentUtcMs + SAME_RECORDING_MS
     }
 
     private var recordingTimerJob: Job? = null
@@ -740,23 +760,31 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             if (recording) Log.i(TAG, if (stream != null) "Handing over the GPS stream from ${stream.nextMomentUtcMs} with ${stream.fixes.size} fixes" else "No GPS stream to hand over")
             handedOverStream = stream
             // Let go first, so the camera is free to take the other device's link
-            disconnectBle()
+            letGoOfLink()
             handingOverStream = false
             peerLink.sendCommand(PeerCommand.TakeLink(stream))
             // The other device has this one's fixes until it has its own
             if (stream != null) relayFixesUntilMs = SystemClock.elapsedRealtime() + RELAY_FIXES_MS
             updateWaitingForCamera()
-            // Moved once the other app's snapshot has the camera answering on its link, and
-            // recording there when it was here
-            val taken = withTimeoutOrNull(MOVE_LINK_MS) {
-                peerUpdates.first {
-                    it != null && it.camera.connectionStatus == BleConnectionStatus.CONNECTED && it.camera.isCameraAwake &&
-                        (!recording || it.camera.isRecording)
+            var moved = peerTakesCameraWithin(LINK_ENDS_WITHIN_MS)
+            if (!moved) {
+                if (bleManager.isLinkUp()) {
+                    Log.w(TAG, "Another app on this device keeps the camera's link up, so the $peerName cannot have it")
+                } else {
+                    moved = peerTakesCameraWithin(MOVE_LINK_MS - LINK_ENDS_WITHIN_MS)
                 }
             }
-            endMove(moved = taken != null)
+            // The recording shows as moving until the other app's link has seen it
+            if (moved && recording) {
+                withTimeoutOrNull(RESUME_WAIT_FOR_RECORDING_MS) { peerUpdates.first { it?.camera?.isRecording == true } }
+            }
+            endMove(moved)
         }
     }
+
+    /** Whether the other app's snapshot shows the camera answering on its link within [timeoutMs]. */
+    private suspend fun peerTakesCameraWithin(timeoutMs: Long): Boolean =
+        withTimeoutOrNull(timeoutMs) { peerUpdates.first { it?.camera?.hasCamera == true } } != null
 
     /**
      * Lets the records already made go out, then gives where the stream is up to: the next
@@ -795,11 +823,11 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun endMove(moved: Boolean) {
         movingLink = false
-        movingRecordingSeconds = null
         val stream = handedOverStream
         handedOverStream = null
         if (moved) {
             Log.i(TAG, "The camera link is now on the $peerName")
+            movingRecordingSeconds = null
         } else {
             Log.w(TAG, "The $peerName did not take the camera link: linking again here")
             // A recording handed over is carried on here instead, from where it was left, with
@@ -811,8 +839,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     gpsTimeline.fixesFrom(moveStartedAtMs - HANDOVER_FIXES_MS).forEach { resumed.fixes.add(it.inGpsTime()) }
                 }
             }
-            // The camera was on a moment ago, so it is only linked to again
-            bleManager.startScanAndConnect()
+            linkHere(LINK_AGAIN_MS) { linked ->
+                if (linked) Log.i(TAG, "Linked to the camera again") else Log.w(TAG, "Could not link to the camera again")
+            }
         }
         showState()
         updateWaitingForCamera()
@@ -854,46 +883,79 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         // A recording's GPS has come from the other device since this one held its stream
         bleManager.forgetHeldStream()
         Log.i(TAG, "Taking the camera link from the $peerName${if (stream != null) ", with the recording's GPS from ${stream.nextMomentUtcMs}" else ""}")
-        val now = SystemClock.elapsedRealtime()
         if (stream != null) {
             resumedStream = resumeStream(stream)
             movingRecordingSeconds = maxOf(_shownState.value.recordingDurationSeconds, freshPeer()?.recordingSeconds ?: 0L)
-            movingRecordingSinceMs = now
+            movingRecordingSinceMs = SystemClock.elapsedRealtime()
         }
-        takingLinkUntilMs = now + TAKE_LINK_MS
+        linkHere(TAKE_LINK_MS) { linked ->
+            if (linked) {
+                Log.i(TAG, "Took the camera link from the $peerName")
+            } else {
+                Log.w(TAG, "Could not take the camera link from the $peerName")
+                resumedStream = null
+                // The other app links again now, if it has not done so already. It is told first
+                // that this one's link is gone, for which it would let go of its own
+                if (freshPeer()?.camera?.hasCamera != true) {
+                    sendSnapshot(ownSnapshot())
+                    peerLink.sendCommand(PeerCommand.TakeLinkFailed)
+                }
+            }
+        }
+    }
+
+    /**
+     * Links to a camera that is on and had another link a moment ago, on the other device or on
+     * this one, and tells [onEnd] whether that worked. The camera turns links away until the last
+     * one has ended and for some seconds after, so it is tried for [withinMs], or until the other
+     * app has the camera, or the link is let go of from the app.
+     */
+    private fun linkHere(withinMs: Long, onEnd: (linked: Boolean) -> Unit) {
+        val startedAtMs = SystemClock.elapsedRealtime()
+        // From here on this app does not let go of its link for one the other app may still tell of
+        takingLinkUntilMs = startedAtMs + withinMs
         showState()
         updateBackgroundService()
         takeJob?.cancel()
         takeJob = viewModelScope.launch {
-            // The camera is on, so it is only linked to. A try that fails, as a link opened just
-            // after another closed may, is made again while there is time.
-            val linked = withTimeoutOrNull(TAKE_LINK_MS) {
-                bleManager.state.first { link ->
-                    // One that ended with Bluetooth is opened again by itself, once that is back
-                    if (link.connectionStatus == BleConnectionStatus.DISCONNECTED && !link.isReconnecting &&
-                        !link.isWaitingForBluetooth
-                    ) {
-                        bleManager.startScanAndConnect()
-                    }
-                    link.connectionStatus == BleConnectionStatus.CONNECTED && link.isCameraAwake
-                }
-            }
+            val peerSinceMs = startedAtMs + PEER_SETTLE_MS
+            val linked = linkWhileFree(peerSinceMs)
             takingLinkUntilMs = 0L
-            if (linked != null) {
-                Log.i(TAG, "Took the camera link from the $peerName")
-                // The recording shows as moving until this link has seen it
-                if (stream != null) withTimeoutOrNull(RESUME_WAIT_FOR_RECORDING_MS) { bleManager.state.first { it.isRecording } }
-            } else {
-                Log.w(TAG, "Could not take the camera link from the $peerName")
-                resumedStream = null
-                disconnectBle()
-                peerLink.sendCommand(PeerCommand.TakeLinkFailed)
+            if (!linked) letGoOfLink()
+            onEnd(linked)
+            // A recording shows as moving until the link that has the camera has seen it
+            if (movingRecordingSeconds != null && (linked || peerHasCamera(peerSinceMs))) {
+                withTimeoutOrNull(RESUME_WAIT_FOR_RECORDING_MS) {
+                    while ((if (linked) bleManager.state.value else freshPeer()?.camera)?.isRecording != true) delay(LINK_POLL_MS)
+                }
             }
             movingRecordingSeconds = null
             showState()
             updateBackgroundService()
         }
     }
+
+    /** Whether the camera answers on a link opened here, before the time for it is up or the other app has it. */
+    private suspend fun linkWhileFree(peerSinceMs: Long): Boolean {
+        while (isTakingLink()) {
+            bleManager.startScanAndConnect(keepTryingMs = takingLinkUntilMs - SystemClock.elapsedRealtime())
+            while (isTakingLink()) {
+                val link = bleManager.state.value
+                if (link.hasCamera) return true
+                if (peerHasCamera(peerSinceMs)) return false
+                // One that ended with Bluetooth is opened again by itself, once that is back
+                if (!link.holdsLink && !link.isWaitingForBluetooth) break
+                delay(LINK_POLL_MS)
+            }
+            // The camera was not found, or could not be looked for, as with Bluetooth off
+            delay(LINK_RETRY_MS)
+        }
+        return false
+    }
+
+    /** Whether the other app has the camera, by what it has said since [sinceMs]. */
+    private fun peerHasCamera(sinceMs: Long): Boolean =
+        peerHeardAtMs >= sinceMs && freshPeer()?.camera?.hasCamera == true
 
     private fun isTakingLink(): Boolean = SystemClock.elapsedRealtime() < takingLinkUntilMs
 
@@ -902,7 +964,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         val other = freshPeer() ?: return
         if (LinkSharing.shouldLetGo(bleManager.state.value, other, thisDevice, takingLink = isTakingLink())) {
             Log.i(TAG, "Open360 on the $peerName has the camera link too, so this one lets go of it")
-            disconnectBle()
+            letGoOfLink()
             // Told at once: while the other app takes this one to be linking still, it lets go of
             // its own link too, should the camera drop that
             sendSnapshot(ownSnapshot())
@@ -970,7 +1032,13 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         connectBle()
     }
 
+    /** Ends the link, or the try to link, as asked for in the app; one to take the link over ends too. */
     fun disconnectBle() {
+        takingLinkUntilMs = 0L
+        letGoOfLink()
+    }
+
+    private fun letGoOfLink() {
         lettingGoUntilMs = SystemClock.elapsedRealtime() + LETTING_GO_MS
         bleManager.disconnect()
         stopRecordingTimer()
@@ -1358,7 +1426,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 // than being joined late and sent from its start again
                 val resumed = resumedStream
                 if (resumed != null) {
-                    if (streamStart != null && (!resumed.active || resumed.recordingStartMs == streamStart)) {
+                    val goesOn = streamStart != null &&
+                        (if (resumed.active) resumed.recordingStartMs == streamStart else resumed.isOf(timeAt(streamStart)))
+                    if (goesOn) {
                         if (!resumed.active) {
                             resumed.recordingStartMs = streamStart
                             Log.i(TAG, "Carrying on the recording's GPS from ${resumed.handover.nextMomentUtcMs}, stamped ${resumed.handover.stampOffsetMs} ms after their moments")
@@ -1367,11 +1437,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                         return@runAtFixedRate
                     }
                     // Waiting for this link to show the recording, which it does at once
-                    if (!resumed.active && ble.isCameraAwake) {
+                    if (!resumed.active && streamStart == null) {
+                        if (!ble.isCameraAwake) return@runAtFixedRate
                         val linkUpAt = resumed.linkUpAtMs ?: scheduledMs.also { resumed.linkUpAtMs = it }
                         if (scheduledMs - linkUpAt < RESUME_WAIT_FOR_RECORDING_MS) return@runAtFixedRate
-                    } else if (!resumed.active) {
-                        return@runAtFixedRate
                     }
                     // The recording has ended, here or before the link arrived
                     Log.i(TAG, "The recording handed over has ended")

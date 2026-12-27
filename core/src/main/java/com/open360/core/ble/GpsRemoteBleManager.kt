@@ -296,6 +296,10 @@ class GpsRemoteBleManager(
         // this long is off, and the link is let go.
         private const val SILENT_LINK_MS = 3000L
 
+        // Android ends a link 4.0 to 4.1 s after the app lets go of it. One opened again within
+        // this long may be that same link.
+        private const val LINK_LINGERS_MS = 5000L
+
         // The camera's clock (CameraClock) is read this long after the camera starts answering
         // and after each recording. It is asked for this many times this far apart, across its
         // ticks, and the reading is kept when it is good to this much. Whether it is right shows
@@ -441,6 +445,12 @@ class GpsRemoteBleManager(
     private var lastAnsweringSinceMs: Long? = null
     @Volatile
     private var linkIsReconnect = false
+    // When this app last let go of a link, and whether the current one was there before it was
+    // opened, so that the camera may have nothing new to say on it (startKeepAlive)
+    @Volatile
+    private var letGoAtMs = 0L
+    @Volatile
+    private var linkWasUp = false
     // When the camera was last heard before its recording's GPS was held (holdStream)
     @Volatile
     private var heardBeforeHoldAtMs = 0L
@@ -643,12 +653,16 @@ class GpsRemoteBleManager(
     }
 
     /**
-     * Scans for the camera and connects via BLE GATT.
+     * Scans for the camera and connects via BLE GATT. For [keepTryingMs] a link to the camera
+     * found that fails is opened again, for one that had another link a moment ago and turns new
+     * ones away until some seconds after that has ended. It is not looked for again each time, as
+     * Android lets an app begin only five scans in 30 s.
      */
     @SuppressLint("MissingPermission")
     fun startScanAndConnect(
         targetSerialSuffix: String? = null,
-        preferredModel: Insta360CameraModel? = null
+        preferredModel: Insta360CameraModel? = null,
+        keepTryingMs: Long = 0L
     ) {
         if (!canScan()) {
             _state.update { it.copy(lastError = "Open360 is not allowed to use Bluetooth. Allow Nearby Devices for it in the phone's settings.") }
@@ -666,6 +680,7 @@ class GpsRemoteBleManager(
         // Takes the place of a wait for Bluetooth that has just come back
         synchronized(linkLock) { reconnectJob?.cancel() }
         reconnectPolicy.reset()
+        if (keepTryingMs > 0) reconnectPolicy.keepTryingUntil(SystemClock.elapsedRealtime() + keepTryingMs)
 
         _state.update {
             it.copy(
@@ -709,7 +724,7 @@ class GpsRemoteBleManager(
                     Log.i(TAG, "Found target camera (${match.reason}): $name (${device.address})")
                     stopScan(this)
 
-                    connectGatt(device, name, discoveredModel = match.model ?: preferredModel)
+                    connectGatt(device, name, isReconnect = keepTryingMs > 0, discoveredModel = match.model ?: preferredModel)
                 }
             }
 
@@ -754,6 +769,8 @@ class GpsRemoteBleManager(
     /**
      * Sends the keep-alive packet on a timer while connected, once the camera has answered on the
      * link. A camera that is off holds the link without it and announces itself when switched on.
+     * On a link that was up before it was opened here, one is sent for the camera to answer: it is
+     * not known to announce itself again there, and would be taken to be off.
      */
     private fun startKeepAlive() {
         keepAliveJob?.cancel()
@@ -761,7 +778,11 @@ class GpsRemoteBleManager(
             while (isActive) {
                 delay(KEEP_ALIVE_INTERVAL_MS)
                 // Nothing else is sent while a wake-up attempt is under way
-                if (wakeInProgress || answeringSinceMs == null) continue
+                if (wakeInProgress) continue
+                if (answeringSinceMs == null) {
+                    if (!linkWasUp) continue
+                    linkWasUp = false
+                }
                 queuePacket(Go2BleProtocol.buildKeepAlivePacket())
                 if (_state.value.isCameraAwake && SystemClock.elapsedRealtime() - lastHeardAtMs > CAMERA_SILENT_MS) {
                     onCameraSilent()
@@ -822,6 +843,7 @@ class GpsRemoteBleManager(
         lastAnsweringSinceMs = null
         linkIsReconnect = isReconnect
         linkedDevice = device
+        linkWasUp = SystemClock.elapsedRealtime() - letGoAtMs < LINK_LINGERS_MS || isLinkUp()
         val safeName = discoveredName.ifEmpty { device.name ?: "Insta360 Camera" }
         val tokens = safeName.trim().split("\\s+".toRegex())
         val candidateSuffix = tokens.lastOrNull()
@@ -2619,6 +2641,21 @@ class GpsRemoteBleManager(
         }
     }
 
+    /**
+     * Whether an app on this device has a link to the camera last linked to. With this app's let
+     * go of, that is another app that uses it too, and the camera's link stays up for as long as
+     * that one does. For the first seconds Android can still name a link that is about to end.
+     */
+    @SuppressLint("MissingPermission")
+    fun isLinkUp(): Boolean {
+        val device = linkedDevice ?: return false
+        return try {
+            bluetoothManager?.getConnectionState(device, BluetoothProfile.GATT) == BluetoothProfile.STATE_CONNECTED
+        } catch (_: SecurityException) {
+            false
+        }
+    }
+
     /** Lets go of the link and stops listening for Bluetooth, once the app is done with it. */
     fun close() {
         try {
@@ -2659,6 +2696,7 @@ class GpsRemoteBleManager(
         activeGatt = null
         oldGatt?.disconnect()
         oldGatt?.close()
+        if (oldGatt != null) letGoAtMs = SystemClock.elapsedRealtime()
         writeCharacteristic = null
         attMtu = 23
         registrationJob?.cancel()
