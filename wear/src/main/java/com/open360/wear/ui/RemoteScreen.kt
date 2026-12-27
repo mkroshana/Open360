@@ -135,6 +135,9 @@ import com.open360.wear.ui.theme.wearStatusColors
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
+/** The lines an error may take: enough for the longest of them with the watch's largest text. */
+private const val ERROR_LINES = 7
+
 /** What the remote is for at the moment, which decides what it puts first. */
 private enum class RemoteMode {
     OFFLINE,
@@ -676,7 +679,7 @@ private fun OfflineRemote(
                         text = it,
                         icon = Icons.Default.Warning,
                         isProblem = true,
-                        maxLines = 2
+                        maxLines = ERROR_LINES
                     )
                 }
             }
@@ -805,7 +808,7 @@ private fun CameraPage(
                         text = it,
                         icon = Icons.Default.Warning,
                         isProblem = true,
-                        maxLines = 2,
+                        maxLines = ERROR_LINES,
                         transformation = SurfaceTransformation(transformationSpec),
                         modifier = Modifier.transformedHeight(this, transformationSpec)
                     )

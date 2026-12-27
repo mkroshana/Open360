@@ -131,7 +131,8 @@ fun WearStatusDot(
 
 /**
  * Watch port of mobile's `TopBarMetricChip` / `StatusPill`: pill badge with hairline border,
- * optional leading dot, drawable or vector icon, problem highlight, and tabular figures.
+ * optional leading dot, drawable or vector icon, problem highlight, and tabular figures. One that
+ * may take more than a line has the corners of a card, as a pill's round ends would cut into it.
  */
 @Composable
 fun WearMetricPill(
@@ -170,12 +171,13 @@ fun WearMetricPill(
         MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
     }
     val border = BorderStroke(width = 1.dp, color = borderColor)
+    val pillShape = if (maxLines > 1) RoundedCornerShape(18.dp) else CircleShape
 
     val containerModifier = if (transformation != null) {
-        val painter = remember(transformation, bgColor, border) {
+        val painter = remember(transformation, bgColor, border, pillShape) {
             transformation.createContainerPainter(
                 painter = ColorPainter(bgColor),
-                shape = CircleShape,
+                shape = pillShape,
                 border = border
             )
         }
@@ -184,16 +186,16 @@ fun WearMetricPill(
             .then(modifier)
             .drawBehind { with(painter) { draw(size) } }
             .graphicsLayer {
-                this.shape = CircleShape
+                shape = pillShape
                 with(transformation) { applyContentTransformation() }
                 clip = true
             }
             .padding(contentPadding)
     } else {
         modifier
-            .clip(CircleShape)
+            .clip(pillShape)
             .background(bgColor)
-            .border(border = border, shape = CircleShape)
+            .border(border = border, shape = pillShape)
             .padding(contentPadding)
     }
 
