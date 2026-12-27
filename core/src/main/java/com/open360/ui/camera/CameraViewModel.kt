@@ -127,11 +127,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         // about 8 s from the camera starting to answer, and about 6 s after the clock was set
         private const val WAIT_FOR_CAMERA_CLOCK_MS = 15_000L
 
-        // The other app's snapshots (PeerSnapshot): it counts as open for this long after the last.
-        // Each app sends one on every change, within PEER_UPDATE_MS, and at least every
-        // PEER_HEARTBEAT_MS while it hears from the other, and only every PEER_IDLE_HEARTBEAT_MS
-        // otherwise.
-        private const val PEER_FRESH_MS = 6000L
+        // The other app's snapshots (PeerSnapshot): it counts as open for a while after the last
+        // (LinkSharing.openForMs). Each app sends one on every change, within PEER_UPDATE_MS, and at
+        // least every PEER_HEARTBEAT_MS while it hears from the other, and only every
+        // PEER_IDLE_HEARTBEAT_MS otherwise.
         private const val PEER_HEARTBEAT_MS = 2000L
         private const val PEER_IDLE_HEARTBEAT_MS = 10_000L
         private const val PEER_UPDATE_MS = 250L
@@ -253,6 +252,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     )
     private var peer: PeerSnapshot? = null
     private var peerHeardAtMs = 0L
+    // Since when this app has been telling the other about itself, null while it does not
+    private var tellingSinceMs: Long? = null
     private val peerAnswered = CompletableDeferred<Unit>()
     private var linkedThrough = false
     // Photos the other app's camera answered while it was heard from, added to this app's own
@@ -584,7 +585,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     /** The other app's last snapshot, while it is recent enough to count as open. */
     private fun freshPeer(nowMs: Long = SystemClock.elapsedRealtime()): PeerSnapshot? =
-        peer?.takeIf { nowMs - peerHeardAtMs <= PEER_FRESH_MS }
+        peer?.takeIf { nowMs - peerHeardAtMs <= LinkSharing.openForMs(tellingSinceMs?.let { since -> nowMs - since }) }
 
     /** What this app tells the other about its own link, whether or not it is linked through that one. */
     private fun ownSnapshot(): PeerSnapshot {
@@ -633,6 +634,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             var lastSentAtMs = 0L
             while (isActive) {
                 val now = SystemClock.elapsedRealtime()
+                val telling = isWorthTelling()
+                tellingSinceMs = if (telling) tellingSinceMs ?: now else null
                 val snapshot = ownSnapshot().changeKey()
                 // With the other app not heard from only the heartbeat goes out, as there may be no
                 // one to tell; an app that opens says so, and is answered at once
@@ -644,7 +647,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 // That its link has ended is told at once, also by an app off screen and one that has
                 // not heard the other, which would go on taking it to hold the link for a while
                 val linkEnded = toldOfLink && !snapshot.holdsLink
-                if (linkEnded || (isWorthTelling() && due)) {
+                if (linkEnded || (telling && due)) {
                     sendSnapshot(ownSnapshot())
                     lastSent = snapshot
                     lastSentAtMs = now
@@ -663,12 +666,13 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         if (snapshot.from == thisDevice) return
         val now = SystemClock.elapsedRealtime()
         val previous = freshPeer(now)
-        if (previous != null) {
-            // A count that went down is the other app having started again
+        if (previous == null) {
+            Log.i(TAG, "Open360 is open on the $peerName (link ${snapshot.camera.connectionStatus})")
+        } else if (isWorthTelling()) {
+            // Not photos taken while this app was off screen with no link, which it would confirm
+            // when it is next opened. A count that went down is the other app having started again.
             peerPhotosTaken += (snapshot.camera.photosTaken - previous.camera.photosTaken).coerceAtLeast(0)
             peerPhotosFailed += (snapshot.camera.photosFailed - previous.camera.photosFailed).coerceAtLeast(0)
-        } else {
-            Log.i(TAG, "Open360 is open on the $peerName (link ${snapshot.camera.connectionStatus})")
         }
         val gps = snapshot.gps
         // A stream handed over from the other device carries on with its fixes, which it keeps

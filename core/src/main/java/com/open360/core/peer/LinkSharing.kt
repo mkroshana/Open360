@@ -16,6 +16,20 @@ enum class LinkMove {
  */
 object LinkSharing {
 
+    private const val OPEN_FOR_MS = 6000L
+    private const val OPEN_FOR_WHEN_SELDOM_HEARD_MS = 15_000L
+    private const val ANSWER_MS = 1500L
+
+    /**
+     * How long the other app counts as open after its last snapshot. It sends one every 2 s to an
+     * app it hears from, and only every 10 s otherwise. An app off screen with no link tells it
+     * nothing, and one just opened has yet to be answered, so both hear it only that seldom:
+     * [tellingForMs] is for how long this app has been telling the other about itself, null while
+     * it does not.
+     */
+    fun openForMs(tellingForMs: Long?): Long =
+        if (tellingForMs != null && tellingForMs >= ANSWER_MS) OPEN_FOR_MS else OPEN_FOR_WHEN_SELDOM_HEARD_MS
+
     /**
      * Whether the camera is controlled through the other app: it holds the link, or is opening one,
      * and this app does not. Not while this app is taking the link over from it ([takingLink]).

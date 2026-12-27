@@ -4,6 +4,7 @@ import com.open360.core.ble.BleCameraState
 import com.open360.core.ble.BleConnectionStatus
 import com.open360.core.gps.GpsTelemetry
 import com.open360.core.model.CaptureMode
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -17,6 +18,16 @@ class LinkSharingTest {
 
     private fun from(device: PeerDevice, camera: BleCameraState) =
         PeerSnapshot(device, camera, CaptureMode.VIDEO, recordingSeconds = 0, gps = GpsTelemetry(), canTakeLink = true)
+
+    @Test
+    fun testAnAppOffScreenKeepsTheOtherBetweenItsSeldomSnapshots() {
+        // On a ride the phone app, off screen, heard the watch's every 8.3 to 11.7 s (2026-12-27)
+        assertTrue(LinkSharing.openForMs(tellingForMs = null) > 11_700)
+        // Just opened it still goes by the last of those, until the other app has answered it
+        assertTrue(LinkSharing.openForMs(tellingForMs = 0) > 11_700)
+        // From then on it hears one every 2 s, and an app that has gone is noticed within three
+        assertEquals(6000L, LinkSharing.openForMs(tellingForMs = 1500))
+    }
 
     @Test
     fun testTheCameraIsControlledThroughTheAppThatHasIt() {
