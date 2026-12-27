@@ -1305,7 +1305,6 @@ class GpsRemoteBleManager(
         }
         wakeJob?.cancel()
         wakeJob = scope.launch {
-            val attempt = coroutineContext[Job]
             wakeInProgress = true
             try {
                 // A camera that is on says so within a second of the link opening
@@ -1366,8 +1365,8 @@ class GpsRemoteBleManager(
             } finally {
                 wakeReply = null
                 wakeInProgress = false
-                // A newer attempt, started since this one was cancelled, is still under way
-                if (wakeJob === attempt) _state.update { it.copy(isWaking = false) }
+                // One that was cancelled ended with its link, or a newer one has taken its place
+                if (isActive) _state.update { it.copy(isWaking = false) }
                 // A camera that came on was asked for its status as it answered; one that did not is let go
                 activeGatt?.let { letGoIfSilent(it) }
             }

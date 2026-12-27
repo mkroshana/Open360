@@ -895,6 +895,18 @@ class GpsRemoteBleManagerTest {
     }
 
     @Test
+    fun aWakeUpThatIsOverAtOnceNoLongerShows() {
+        // The camera is on already, and the wake-up has ended before the call that starts it returns
+        val (manager, _) = createManager(Dispatchers.Unconfined)
+        field("writeCharacteristic").set(manager, BluetoothGattCharacteristic(GpsRemoteBleManager.WRITE_BE81, 0, 0))
+        @Suppress("UNCHECKED_CAST")
+        (field("_state").get(manager) as MutableStateFlow<BleCameraState>).update { it.copy(isWaking = true) }
+        GpsRemoteBleManager::class.java.getDeclaredMethod("wakeCamera").apply { isAccessible = true }.invoke(manager)
+        assertFalse(manager.state.value.isWaking)
+        manager.close()
+    }
+
+    @Test
     fun commandChannelLimitIsOneNotificationLessTheHeaders() {
         val (manager, _) = createManager()
         // Before the MTU is raised from 23 nothing fits
