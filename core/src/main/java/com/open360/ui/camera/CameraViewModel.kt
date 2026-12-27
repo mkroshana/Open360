@@ -585,7 +585,11 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     private fun PeerSnapshot.changeKey(): PeerSnapshot =
         if (camera.isRecording || isRelayingFixes()) this else copy(gps = GpsTelemetry(hasFix = gps.hasFix))
 
+    // Whether the other app was last told that this one holds the link
+    private var toldOfLink = false
+
     private fun sendSnapshot(snapshot: PeerSnapshot) {
+        toldOfLink = snapshot.holdsLink
         peerLink.sendSnapshot(PeerMessages.encodeSnapshot(snapshot, SystemClock.elapsedRealtime(), System.currentTimeMillis()))
     }
 
@@ -611,9 +615,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 } else {
                     now - lastSentAtMs >= PEER_IDLE_HEARTBEAT_MS
                 }
-                // An app off screen says so as well when its link has ended, or the other would go on
-                // taking it to hold the link until it had been quiet for a while
-                if ((isWorthTelling() || lastSent?.holdsLink == true) && due) {
+                // That its link has ended is told at once, also by an app off screen and one that has
+                // not heard the other, which would go on taking it to hold the link for a while
+                val linkEnded = toldOfLink && !snapshot.holdsLink
+                if (linkEnded || (isWorthTelling() && due)) {
                     sendSnapshot(ownSnapshot())
                     lastSent = snapshot
                     lastSentAtMs = now
