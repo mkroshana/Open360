@@ -17,8 +17,9 @@ object CameraFileList {
 
     /**
      * Files to show for [paths], in the camera's order (newest first), each at [baseUrl] + its path.
-     * One without a name is left out: while it records, a GO 3S lists one next to the new clip, most
-     * likely that clip's copy.
+     * While it records, a GO 3S lists one more next to the new clip, most likely that clip's copy,
+     * whose path it has not set: it was empty once and leftover memory another time. So one whose
+     * name no file has is left out, and so is a path that is listed again.
      */
     fun toMediaFiles(paths: List<String>, baseUrl: String): List<CameraMediaFile> {
         val previews = HashMap<String, String>()
@@ -33,7 +34,7 @@ object CameraFileList {
 
         return paths.mapNotNull { path ->
             val name = fileName(path)
-            if (name.none { it.isLetterOrDigit() }) return@mapNotNull null
+            if (!isFileName(name)) return@mapNotNull null
             val match = NAME.matchEntire(name)
             // A low-resolution copy goes with its clip
             if (match != null && match.kind() == "LRV" && match.clipKey() in clips) return@mapNotNull null
@@ -46,7 +47,7 @@ object CameraFileList {
                 previewUrl = preview?.let { url(baseUrl, it) },
                 cameraPaths = listOfNotNull(path, preview)
             )
-        }
+        }.distinctBy { it.fileUrl }
     }
 
     /** Capture date/time parsed from a camera file name such as VID_20261015_181505_00_095.mp4, or null. */
@@ -56,6 +57,13 @@ object CameraFileList {
     }
 
     private fun fileName(path: String) = path.substringAfterLast('/')
+
+    /** Whether nothing in [name] is unreadable and it ends in an extension, which begins with a letter. */
+    private fun isFileName(name: String): Boolean {
+        val extension = name.substringAfterLast('.', "")
+        return name.none { it.isISOControl() || it == '\uFFFD' } &&
+            extension.length > 1 && extension[0].isLetter() && extension.all { it.isLetterOrDigit() }
+    }
 
     private fun url(baseUrl: String, path: String) = baseUrl.trimEnd('/') + "/" + path.trimStart('/')
 
