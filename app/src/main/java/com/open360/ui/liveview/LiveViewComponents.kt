@@ -372,10 +372,15 @@ fun LiveViewFullscreenDialog(
     val zoom = aids.zoom.takeIf { state.hasFirstFrame }
     val bottomRoom = if (zoom == null) HudBottomFade else 0.dp
     val bottomRoomPx = with(LocalDensity.current) { bottomRoom.roundToPx() }
-    // How high the bars are, with that room
+    // How high the bars are, with that room, and what is in their place while touch is locked
     var topBarPx by remember { mutableIntStateOf(0) }
     var bottomBarPx by remember { mutableIntStateOf(0) }
-    val betweenBars = Modifier.betweenBars(top = { topBarPx - topRoomPx }, bottom = { bottomBarPx - bottomRoomPx })
+    var badgePx by remember { mutableIntStateOf(0) }
+    var pillPx by remember { mutableIntStateOf(0) }
+    val betweenBars = Modifier.betweenBars(
+        top = { if (locked) badgePx else topBarPx - topRoomPx },
+        bottom = { if (locked) pillPx else bottomBarPx - bottomRoomPx }
+    )
 
     Dialog(
         onDismissRequest = { if (!locked) onDismiss() },
@@ -423,14 +428,16 @@ fun LiveViewFullscreenDialog(
                 aids.countdownSeconds?.let { PreviewCountdownNumeral(seconds = it) }
 
                 if (locked) {
-                    if (isRecording) {
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.TopCenter)
-                                .statusBarsPadding()
-                                .displayCutoutPadding()
-                                .padding(top = 12.dp)
-                        ) {
+                    // Without the badge, still as high as the status bar
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .onSizeChanged { badgePx = it.height }
+                            .statusBarsPadding()
+                            .displayCutoutPadding()
+                            .padding(top = 12.dp)
+                    ) {
+                        if (isRecording) {
                             FullscreenRecordingBadge(durationSeconds = recordingDurationSeconds)
                         }
                     }
@@ -441,6 +448,7 @@ fun LiveViewFullscreenDialog(
                         },
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
+                            .onSizeChanged { pillPx = it.height }
                             .navigationBarsPadding()
                             .padding(bottom = 24.dp)
                     )
@@ -827,11 +835,14 @@ fun LiveViewFullscreenDialog(
 
 /** In the middle of the screen, or as near to it as the bars leave room, and no higher than what is between them. */
 private fun Modifier.betweenBars(top: () -> Int, bottom: () -> Int): Modifier = layout { measurable, constraints ->
-    val free = (constraints.maxHeight - top() - bottom()).coerceAtLeast(0)
+    // Below zero for bars that have not been drawn yet
+    val above = top().coerceAtLeast(0)
+    val below = bottom().coerceAtLeast(0)
+    val free = (constraints.maxHeight - above - below).coerceAtLeast(0)
     val placeable = measurable.measure(constraints.copy(minHeight = 0, maxHeight = free))
     val middle = (constraints.maxHeight - placeable.height) / 2
     layout(placeable.width, constraints.maxHeight) {
-        placeable.place(0, middle.coerceIn(top(), top() + free - placeable.height))
+        placeable.place(0, middle.coerceIn(above, above + free - placeable.height))
     }
 }
 
