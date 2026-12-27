@@ -704,8 +704,10 @@ class GpsRemoteBleManager(
                 )
 
                 if (match.isMatch) {
+                    // The search may have ended meanwhile, with Bluetooth going off
+                    if (!activeScan.compareAndSet(this, null)) return
                     Log.i(TAG, "Found target camera (${match.reason}): $name (${device.address})")
-                    stopScan()
+                    stopScan(this)
 
                     connectGatt(device, name, discoveredModel = match.model ?: preferredModel)
                 }
