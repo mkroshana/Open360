@@ -23,12 +23,14 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.hardware.display.DisplayManager
 import android.os.Build
 import android.os.ParcelUuid
 import android.os.SystemClock
 import com.open360.core.model.BleWakeStrategy
 import com.open360.core.model.Insta360CameraModel
 import android.util.Log
+import android.view.Display
 import androidx.core.content.ContextCompat
 import androidx.core.content.edit
 import com.open360.core.control.CameraCommandChannel
@@ -282,6 +284,16 @@ class GpsRemoteBleManager(
         // app lets go of it, and for up to about 7 s after that.
         private const val CONNECT_TRIES_MS = 15_000L
 
+        // How long the camera is looked for. Android 16 itself cuts an app's scan off after that:
+        // one without filters then finds nothing by itself any more.
+        private const val SEARCH_MS = 10 * 60_000L
+
+        // A search's second scan, which goes on with the screen off (keepSearching), is begun as
+        // soon as the screen is off, which is looked at this often, or after this long, and anew
+        // each time it has run for as long
+        private const val SCREEN_CHECK_MS = 1000L
+        private const val FILTERED_SCAN_MS = 30_000L
+
         // Bluetooth going off takes the link with it, whatever its age, and it is opened again once
         // Bluetooth is back. Android restarts its Bluetooth within seconds after a fault, so the
         // link counts as lost only after this long without it.
@@ -361,6 +373,9 @@ class GpsRemoteBleManager(
     private var attMtu = 23
     // The search under way, begun and ended on more than one thread
     private val activeScan = AtomicReference<ScanCallback?>(null)
+    // Its second scan and its end (keepSearching)
+    @Volatile
+    private var searchJob: Job? = null
     @Volatile
     private var keepAliveJob: Job? = null
     @Volatile
@@ -661,7 +676,8 @@ class GpsRemoteBleManager(
      * it has answered is opened again, for one that had another link a moment ago and turns new
      * ones away until some seconds after that has ended: for [keepTryingMs] from now, or for
      * [CONNECT_TRIES_MS] from when it is found. It is not looked for again each time, as Android
-     * lets an app begin only five scans in 30 s.
+     * lets an app begin only five scans in 30 s. The search goes on with the screen off, and ends
+     * when the camera has not been found within [SEARCH_MS].
      */
     @SuppressLint("MissingPermission")
     fun startScanAndConnect(
@@ -728,6 +744,7 @@ class GpsRemoteBleManager(
                     // The search may have ended meanwhile, with Bluetooth going off
                     if (!activeScan.compareAndSet(this, null)) return
                     Log.i(TAG, "Found target camera (${match.reason}): $name (${device.address})")
+                    searchJob?.cancel()
                     stopScan(this)
 
                     reconnectPolicy.keepTryingUntil(keepTryingUntilMs ?: (SystemClock.elapsedRealtime() + CONNECT_TRIES_MS))
@@ -739,6 +756,7 @@ class GpsRemoteBleManager(
                 Log.e(TAG, "BLE Scan failed: $errorCode")
                 // Told a moment later, when the search may have been stopped or begun anew
                 if (!activeScan.compareAndSet(this, null)) return
+                searchJob?.cancel()
                 wakeOnNextConnect = false
                 _state.update {
                     it.copy(
@@ -753,15 +771,71 @@ class GpsRemoteBleManager(
         try {
             // Also add broad scan if filters are empty
             activeScan.set(scanCallback)
+            searchJob = scope.launch { keepSearching(scanCallback, settings) }
             scanner.startScan(filters, settings, scanCallback)
         } catch (e: Exception) {
             Log.e(TAG, "Exception starting BLE scan", e)
+            searchJob?.cancel()
             activeScan.set(null)
             _state.update { it.copy(connectionStatus = BleConnectionStatus.DISCONNECTED, lastError = e.message) }
         }
     }
 
+    /**
+     * Keeps [search] going with the screen off, and ends it when the camera has not been found
+     * within [SEARCH_MS]. Android pauses a scan without filters while the screen is off, so a
+     * camera switched on or brought near meanwhile was only found once the screen was lit again
+     * (a watch, 2026-12-27). One with filters goes on, but knows fewer cameras than BleScanMatcher
+     * does, so it runs beside the other. It is begun only when it is needed, as Android lets an
+     * app begin only five scans in 30 s.
+     */
+    private suspend fun keepSearching(search: ScanCallback, settings: ScanSettings) {
+        withTimeoutOrNull(SEARCH_MS) {
+            withTimeoutOrNull(FILTERED_SCAN_MS) { while (isScreenOn()) delay(SCREEN_CHECK_MS) }
+            Log.i(TAG, "Looking for the camera with the screen off too")
+            while (true) scanWithFilters(search, settings)
+        }
+        if (!activeScan.compareAndSet(search, null)) return
+        Log.i(TAG, "The camera was not found: no longer looking for it")
+        stopScan(search)
+        disconnect()
+    }
+
+    /**
+     * Scans for cameras known by [cameraScanFilters] for [FILTERED_SCAN_MS] and gives [search] what
+     * it sees. Not for longer, as Android does not tell an app that it refuses a scan for being
+     * one too many: the next one is then let through.
+     */
+    @SuppressLint("MissingPermission")
+    private suspend fun scanWithFilters(search: ScanCallback, settings: ScanSettings) {
+        val callback = object : ScanCallback() {
+            override fun onScanResult(callbackType: Int, result: ScanResult?) = search.onScanResult(callbackType, result)
+
+            override fun onScanFailed(errorCode: Int) {
+                Log.w(TAG, "Not looking for the camera with the screen off for now: error $errorCode")
+            }
+        }
+        try {
+            try {
+                bluetoothAdapter?.bluetoothLeScanner?.startScan(cameraScanFilters(), settings, callback)
+            } catch (e: Exception) {
+                // As when Bluetooth is just going off
+                Log.w(TAG, "Not looking for the camera with the screen off for now", e)
+            }
+            delay(FILTERED_SCAN_MS)
+        } finally {
+            stopScan(callback)
+        }
+    }
+
+    /** Whether the screen is on as Android counts it for scans: one that is dimmed, as a watch's always-on screen, is not. */
+    private fun isScreenOn(): Boolean {
+        val displays = (context.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager)?.displays ?: return true
+        return displays.any { it.state == Display.STATE_ON }
+    }
+
     private fun stopScan() {
+        searchJob?.cancel()
         activeScan.get()?.let { stopScan(it) }
     }
 

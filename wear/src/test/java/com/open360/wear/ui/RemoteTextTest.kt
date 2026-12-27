@@ -26,6 +26,15 @@ class RemoteTextTest {
     }
 
     @Test
+    fun aSearchReadsAsOneAlsoWhileItIsToSwitchTheCameraOn() {
+        val searching = BleCameraState(connectionStatus = BleConnectionStatus.SCANNING, isWaking = true)
+        assertEquals("Searching...", RemoteText.status(searching, false, 0))
+        assertEquals("Searching...", RemoteText.ambientStatus(searching, false, 0))
+        assertEquals("Connecting...", RemoteText.status(searching.copy(connectionStatus = BleConnectionStatus.CONNECTING), false, 0))
+        assertEquals("Connecting...", RemoteText.status(BleCameraState(isReconnecting = true), false, 0))
+    }
+
+    @Test
     fun whileBluetoothIsOffTheStatusAndTheHintSaySo() {
         val waiting = BleCameraState(isReconnecting = true, isWaitingForBluetooth = true)
         for (state in listOf(waiting, waiting.copy(isReconnecting = false))) {

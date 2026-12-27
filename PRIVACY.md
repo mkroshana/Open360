@@ -21,7 +21,7 @@ All data processed by Open360 remains strictly on your phone, watch, and camera 
 
 ### Location (`ACCESS_FINE_LOCATION`, `ACCESS_COARSE_LOCATION`, `FOREGROUND_SERVICE_LOCATION`)
 - Used solely to acquire satellite GPS fixes (`GPS_PROVIDER`) for real-time GPS metadata injection (`UploadGps`) into camera recordings and to export local `.gpx` and `.fit` track files in `Download/Open360`.
-- When **Background GPS Tracking** is enabled or while an active camera recording/link is maintained with the screen off, `GpsTrackerService` runs as a user-visible foreground service (`location`) so GPS updates continue uninterrupted.
+- When **Background GPS Tracking** is enabled or while the camera is looked for (for up to 10 minutes) or an active camera recording/link is maintained with the screen off, `GpsTrackerService` runs as a user-visible foreground service (`location`) so GPS updates continue uninterrupted.
 - `BLUETOOTH_SCAN` and `NEARBY_WIFI_DEVICES` are declared with `neverForLocation` and are not used to derive location.
 
 ### Health / Body Sensors (`BODY_SENSORS`, `FOREGROUND_SERVICE_HEALTH`, BLE Sports Sensors)
@@ -40,7 +40,7 @@ All data processed by Open360 remains strictly on your phone, watch, and camera 
 - **Share intents**: Sharing a clip or track uses Android `FileProvider` only when you explicitly tap Share.
 
 ### Notifications & Wake Lock (`POST_NOTIFICATIONS`, `WAKE_LOCK`)
-- Used only to display the required foreground service status notification during active camera connections/GPS tracking and keep the CPU awake only while a camera link is actively answering.
+- Used only to display the required foreground service status notification while the camera is looked for and during active camera connections/GPS tracking, and keep the CPU awake only while the camera is looked for or a camera link is actively answering.
 
 ### Wear OS Data Layer (`play` Flavor Only)
 - In the Google Play distribution (`play` flavor + Wear OS app), Open360 uses the local **Wear OS Data Layer** (`play-services-wearable`, constrained to matching `applicationId` and signing key) exclusively to sync between your paired phone and watch:

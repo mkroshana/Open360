@@ -28,7 +28,7 @@ import kotlinx.coroutines.launch
 /**
  * Foreground Service that keeps GPS fixes arriving and the camera link alive when the phone
  * display is off or the app is in the background. It runs for as long as the camera is
- * connected and has to be started while the app is on screen.
+ * connected, and while it is looked for, and has to be started while the app is on screen.
  *
  * The fixes come from CameraViewModel's GpsTrackerEngine: a running location service is what
  * lets the app receive them, and start them again, while it is not on screen. The processor is
@@ -64,11 +64,12 @@ class GpsTrackerService : Service() {
         private const val WAKE_LOCK_TIMEOUT_MS = 4 * 60 * 60 * 1000L
         private const val WAKE_LOCK_RENEW_MS = 3 * 60 * 60 * 1000L
 
-        /** Starts the service, its notification reading [text] under "Camera Connected". */
-        fun start(context: Context, holdAwake: Boolean, text: String) {
+        /** Starts the service, its notification reading [title] over [text]. */
+        fun start(context: Context, holdAwake: Boolean, title: String, text: String) {
             val intent = Intent(context, GpsTrackerService::class.java).apply {
                 action = ACTION_START_TRACKING
                 putExtra(EXTRA_HOLD_AWAKE, holdAwake)
+                putExtra(EXTRA_TITLE, title)
                 putExtra(EXTRA_TEXT, text)
             }
             context.startForegroundService(intent)
@@ -83,10 +84,11 @@ class GpsTrackerService : Service() {
             context.startService(intent)
         }
 
-        /** Changes the running service's notification to read [text]. */
-        fun setText(context: Context, text: String) {
+        /** Changes the running service's notification to read [title] over [text]. */
+        fun setText(context: Context, title: String, text: String) {
             val intent = Intent(context, GpsTrackerService::class.java).apply {
                 action = ACTION_SET_TEXT
+                putExtra(EXTRA_TITLE, title)
                 putExtra(EXTRA_TEXT, text)
             }
             context.startService(intent)
@@ -203,6 +205,7 @@ class GpsTrackerService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_START_TRACKING -> {
+                shownTitle = intent.getStringExtra(EXTRA_TITLE) ?: NOTIFICATION_TITLE
                 startForegroundTracking(intent.getStringExtra(EXTRA_TEXT).orEmpty())
                 if (inForeground) holdAwake(intent.getBooleanExtra(EXTRA_HOLD_AWAKE, true))
             }
@@ -211,6 +214,7 @@ class GpsTrackerService : Service() {
                 if (inForeground) holdAwake(intent.getBooleanExtra(EXTRA_HOLD_AWAKE, true))
             }
             ACTION_SET_TEXT -> {
+                shownTitle = intent.getStringExtra(EXTRA_TITLE) ?: NOTIFICATION_TITLE
                 if (inForeground) {
                     getSystemService(NotificationManager::class.java)
                         .notify(NOTIFICATION_ID, buildNotification(intent.getStringExtra(EXTRA_TEXT).orEmpty()))
@@ -235,7 +239,9 @@ class GpsTrackerService : Service() {
             }
             ACTION_STOP_TRACKING -> {
                 stopForegroundTracking()
-                stopSelf()
+                // Not when it has been started again meanwhile, as when a link is let go of to look
+                // for the camera anew: Android ends an app whose service stops before that start
+                stopSelf(startId)
             }
         }
         return START_STICKY
@@ -329,7 +335,7 @@ class GpsTrackerService : Service() {
             )
         }
         val channel = NotificationChannel(channelId, "Camera Connection", importance).apply {
-            description = "Shown while Open360 is connected to the camera and sending it GPS"
+            description = "Shown while Open360 looks for the camera or is connected to it and sending it GPS"
             setShowBadge(false)
             setSound(null, null)
             enableVibration(false)

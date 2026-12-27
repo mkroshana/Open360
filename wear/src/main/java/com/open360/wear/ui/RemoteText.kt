@@ -25,8 +25,9 @@ object RemoteText {
             linked && !ble.isCameraAwake -> "Camera Is Off"
             linked -> "Ready"
             ble.isWaitingForBluetooth -> "Bluetooth Is Off"
-            ble.isReconnecting || ble.isWaking -> "Connecting..."
+            // Before a wake-up under way, whose search can last for minutes
             ble.connectionStatus == BleConnectionStatus.SCANNING -> "Searching..."
+            ble.isReconnecting || ble.isWaking -> "Connecting..."
             ble.connectionStatus == BleConnectionStatus.CONNECTING -> "Connecting..."
             else -> "Not Connected"
         }

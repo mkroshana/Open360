@@ -101,6 +101,22 @@ class CameraNotificationTest {
     }
 
     @Test
+    fun aCameraThatIsLookedForOrLinkedToIsNotSaidToBeConnected() {
+        val scanning = BleCameraState(connectionStatus = BleConnectionStatus.SCANNING)
+        for (state in listOf(scanning, scanning.copy(isWaking = true), scanning.copy(isReconnecting = true))) {
+            val shown = content(state)
+            assertEquals("Looking for Camera", shown.title)
+            assertEquals(CameraNotificationText.TEXT_OWN_LINK, shown.text)
+            assertNull(shown.action)
+        }
+        assertEquals("Connecting to Camera", content(BleCameraState(connectionStatus = BleConnectionStatus.CONNECTING)).title)
+
+        val throughWatch = content(scanning, throughPeer = "watch")
+        assertEquals("Looking for Camera", throughWatch.title)
+        assertEquals("Controlled through Open360 on your watch", throughWatch.text)
+    }
+
+    @Test
     fun whileBluetoothIsOffTheNotificationSaysSo() {
         val waiting = BleCameraState(isReconnecting = true, isWaitingForBluetooth = true)
         for (state in listOf(waiting, waiting.copy(isReconnecting = false))) {

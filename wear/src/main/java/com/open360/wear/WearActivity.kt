@@ -86,7 +86,7 @@ class WearActivity : ComponentActivity() {
         if (hasBlePermissions()) {
             // What the view model tried on starting, before it was allowed to. Opening the app
             // links to the camera but never switches it on.
-            cameraViewModel.connectBle()
+            cameraViewModel.lookForCamera()
             cameraViewModel.sportsSensors.start()
         } else {
             Toast.makeText(this, "Open360 needs Bluetooth and Location to control the camera", Toast.LENGTH_LONG).show()
@@ -238,7 +238,7 @@ class WearActivity : ComponentActivity() {
             cameraViewModel.gpsEngine.startTracking()
         }
         if (gainedBle) {
-            cameraViewModel.connectBle()
+            cameraViewModel.lookForCamera()
             cameraViewModel.sportsSensors.start()
         }
     }

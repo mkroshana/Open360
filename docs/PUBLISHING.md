@@ -104,8 +104,8 @@ Google Play requires a declaration and short demonstration video for every decla
 
 | Service & Module | `foregroundServiceType` | Justification |
 | --- | --- | --- |
-| `com.open360.core.gps.GpsTrackerService` (`:app`) | `location` | Keeps satellite GPS acquisition and BLE camera connection active with the screen off during action-camera recording so 10 Hz GPS metadata is continuously embedded into video clips and saved to `.gpx`/`.fit`. |
-| `com.open360.core.gps.GpsTrackerService` (`:wear`) | `location\|health` | Maintains standalone watch BLE camera link, watch satellite GPS stream, and on-wrist heart rate sensor capture (`BODY_SENSORS`) into local `.fit` tracks while recording or in ambient mode. |
+| `com.open360.core.gps.GpsTrackerService` (`:app`) | `location` | Keeps satellite GPS acquisition and BLE camera connection active with the screen off during action-camera recording so 10 Hz GPS metadata is continuously embedded into video clips and saved to `.gpx`/`.fit`. Also runs while the camera is looked for after the user taps Connect, for up to 10 minutes, so that a recording started as soon as it is found has GPS. |
+| `com.open360.core.gps.GpsTrackerService` (`:wear`) | `location\|health` | Maintains standalone watch BLE camera link, watch satellite GPS stream, and on-wrist heart rate sensor capture (`BODY_SENSORS`) into local `.fit` tracks while recording or in ambient mode. Also runs while the camera is looked for, for up to 10 minutes, so that a recording started as soon as it is found has GPS. |
 
 #### Short Demo Video Script (~35–45 seconds, unedited screen + camera capture)
 

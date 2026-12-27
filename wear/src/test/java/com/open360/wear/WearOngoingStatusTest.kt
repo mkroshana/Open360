@@ -64,6 +64,14 @@ class WearOngoingStatusTest {
             )
         )
         assertEquals(
+            "Searching...",
+            WearOngoingStatus.templateFor(WearOngoingStatus.Snapshot(isSearching = true))
+        )
+        assertEquals(
+            "Connecting...",
+            WearOngoingStatus.templateFor(WearOngoingStatus.Snapshot(isConnecting = true))
+        )
+        assertEquals(
             "Bluetooth Is Off",
             WearOngoingStatus.templateFor(WearOngoingStatus.Snapshot(isWaitingForBluetooth = true))
         )
@@ -156,6 +164,26 @@ class WearOngoingStatusTest {
             nowElapsedMs = 105_000L
         )
         assertNull(stopped.recordingStartedElapsedMs)
+    }
+
+    @Test
+    fun computeNextSnapshotFollowsTheSearchForTheCameraAndTheLinkBeingOpened() {
+        fun templateOf(ble: BleCameraState, linkedThroughPeer: Boolean) = WearOngoingStatus.templateFor(
+            WearOngoingStatus.computeNextSnapshot(
+                previous = WearOngoingStatus.Snapshot(),
+                ble = ble,
+                isRecording = false,
+                recordingDurationSeconds = 0L,
+                linkedThroughPeer = linkedThroughPeer,
+                nowElapsedMs = 50_000L
+            )
+        )
+        // The search may be the phone's, which the watch then shows
+        for (throughPhone in listOf(false, true)) {
+            val searching = BleCameraState(connectionStatus = BleConnectionStatus.SCANNING, isWaking = true)
+            assertEquals("Searching...", templateOf(searching, throughPhone))
+            assertEquals("Connecting...", templateOf(searching.copy(connectionStatus = BleConnectionStatus.CONNECTING), throughPhone))
+        }
     }
 
     @Test

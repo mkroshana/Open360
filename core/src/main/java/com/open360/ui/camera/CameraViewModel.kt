@@ -43,7 +43,6 @@ import com.open360.core.peer.TrackHandover
 import com.open360.core.peer.hasCamera
 import com.open360.core.peer.holdsLink
 import java.util.UUID
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
@@ -254,12 +253,14 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     private var peerHeardAtMs = 0L
     // Since when this app has been telling the other about itself, null while it does not
     private var tellingSinceMs: Long? = null
-    private val peerAnswered = CompletableDeferred<Unit>()
+    // Whether a device the other app may be on was in reach when this app was opened
+    private var hasPeerDevice = false
     private var linkedThrough = false
     // Photos the other app's camera answered while it was heard from, added to this app's own
     // counts so that a screen confirms each photo whichever app holds the link
     private var peerPhotosTaken = 0
     private var peerPhotosFailed = 0
+    private var serviceTitle = CameraNotificationText.TITLE_CONNECTED
     private var serviceText = SERVICE_TEXT_OWN_LINK
     // The other app's snapshots, for waiting on it to take a link moved to it
     private val peerUpdates = MutableStateFlow<PeerSnapshot?>(null)
@@ -324,6 +325,13 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     private var backgroundServiceRefused = false
     private var serviceStartedOnScreen = false
     private val onServiceRefused: () -> Unit = { onBackgroundServiceRefused() }
+
+    // Whether the camera is looked for after a tap, rather than by the app itself as on opening it
+    private var searchAskedFor = false
+    // Set when the app leaves the screen while it looks for the camera, until that is found or no
+    // longer wanted: back on screen, it looks again unless it still does
+    private var looksOnReturn = false
+    private var openingJob: Job? = null
 
     // Whether the app is on screen, and whether it is off screen with a link to a camera that is
     // off, when GPS is paused and the processor may sleep (updateWaitingForCamera)
@@ -432,6 +440,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 coordinateLink()
                 updateWaitingForCamera()
                 updateBackgroundService()
+                if (linked || ble.connectionStatus == BleConnectionStatus.CONNECTING) looksOnReturn = false
 
                 // One GPX track per recording, from the start of its GPS stream to its stop
                 val streamStart = ble.gpsStreamStartAtMs
@@ -495,16 +504,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         // Start GPS tracking immediately so speed and location are available
         gpsEngine.startTracking()
 
-        // Look for the camera straight away, unless Open360 on the other device has it: with a
-        // device in reach, that app is asked first
+        // Look for the camera straight away, unless Open360 on the other device has it
         peerLink.start { hasDevice ->
-            viewModelScope.launch {
-                if (hasDevice) {
-                    sendSnapshot(ownSnapshot())
-                    withTimeoutOrNull(PEER_ANSWER_MS) { peerAnswered.await() }
-                }
-                connectBle()
-            }
+            hasPeerDevice = hasDevice
+            lookOnOpening()
         }
         startPeerUpdates()
         sportsSensors.start()
@@ -699,7 +702,6 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         peer = snapshot
         peerHeardAtMs = now
         peerUpdates.value = snapshot
-        peerAnswered.complete(Unit)
         coordinateLink()
         // An app that has just opened hears from this one at once, not at the next heartbeat
         if (previous == null && isWorthTelling()) sendSnapshot(ownSnapshot())
@@ -997,8 +999,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
         // A GO camera that is off still accepts a connection and is woken over a fresh one.
         // The beacon is for cameras that sleep without advertising.
+        searchAskedFor = true
         bleManager.startWakeUpBroadcast(serialSuffix)
         bleManager.wakeByConnecting()
+        updateBackgroundService()
     }
 
     /**
@@ -1026,10 +1030,59 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         gattServer.stopServer()
     }
 
+    /** Looks for the camera and links to it, as asked for in the app. */
     fun connectBle() {
         // Not while Open360 on the other device has the camera, which this app then controls through it
         if (peerHoldsLink()) return
+        searchAskedFor = true
         bleManager.startScanAndConnect()
+        updateBackgroundService()
+    }
+
+    /**
+     * Looks for the camera as [connectBle] does, but without having been asked to, as on opening
+     * the app. Off screen the app waits with that until it is back.
+     */
+    fun lookForCamera() {
+        if (!appVisible) {
+            looksOnReturn = true
+            return
+        }
+        if (peerHoldsLink()) return
+        if (!bleManager.state.value.holdsLink) {
+            searchAskedFor = false
+            bleManager.startScanAndConnect()
+        }
+        updateBackgroundService()
+    }
+
+    /**
+     * Looks for the camera on opening the app and on coming back to it. With a device in reach, the
+     * other app is asked first whether it has the camera.
+     */
+    private fun lookOnOpening() {
+        looksOnReturn = false
+        openingJob?.cancel()
+        openingJob = viewModelScope.launch {
+            if (hasPeerDevice) {
+                val askedAtMs = SystemClock.elapsedRealtime()
+                sendSnapshot(ownSnapshot())
+                withTimeoutOrNull(PEER_ANSWER_MS) { while (peerHeardAtMs < askedAtMs) delay(LINK_POLL_MS) }
+            }
+            lookForCamera()
+        }
+    }
+
+    /**
+     * With the app off screen the camera is looked for only while the service runs. Android would
+     * not let that start any more and gives an app without it no GPS, so a camera found then was
+     * linked to and its recording had none (2026-12-27). A search without it ends here, and the app
+     * looks again once it is back on screen.
+     */
+    private fun pauseSearchOffScreen() {
+        if (appVisible || isTakingLink() || bleManager.state.value.connectionStatus != BleConnectionStatus.SCANNING) return
+        looksOnReturn = true
+        if (!backgroundServiceRunning) letGoOfLink()
     }
 
     fun connect() {
@@ -1039,6 +1092,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     /** Ends the link, or the try to link, as asked for in the app; one to take the link over ends too. */
     fun disconnectBle() {
         takingLinkUntilMs = 0L
+        openingJob?.cancel()
+        looksOnReturn = false
         letGoOfLink()
     }
 
@@ -1179,25 +1234,34 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
      * display off GPS fixes keep arriving and the link stays up. That covers recordings started
      * on the camera too. Android only lets it start while the app is on screen, so it is kept
      * while the link is being opened again by itself, or is to be once Bluetooth is back on, which
-     * may happen with the phone locked.
+     * may happen with the phone locked. For the same reason it runs while the camera is linked to
+     * and, after a tap, while it is looked for; on the watch, whose screen goes off within seconds
+     * and which is opened for nothing else, also while the app looks for it by itself.
      * It runs too while the camera is linked through the other device, so this app stays up to
      * show it, which on the watch keeps the remote on its face, and can take the link over, and
      * while the link is being moved, which leaves neither device linked for a moment.
      */
     private fun updateBackgroundService() {
         val state = _uiState.value
+        val wantedForLink = when (state.bleState.connectionStatus) {
+            BleConnectionStatus.CONNECTED, BleConnectionStatus.CONNECTING -> true
+            BleConnectionStatus.SCANNING -> searchAskedFor || thisDevice == PeerDevice.WATCH
+            BleConnectionStatus.DISCONNECTED -> false
+        }
         val wanted = state.keepGpsActiveInBackground &&
-            (state.bleState.connectionStatus == BleConnectionStatus.CONNECTED || state.bleState.isReconnecting ||
+            (wantedForLink || state.bleState.isReconnecting ||
                 state.bleState.isWaitingForBluetooth || linkedThrough || movingLink || isTakingLink())
+        val title = if (linkedThrough) CameraNotificationText.TITLE_CONNECTED else CameraNotificationText.linkTitle(state.bleState)
         val text = when {
             linkedThrough -> "Controlled through Open360 on your $peerName"
             state.bleState.isWaitingForBluetooth -> SERVICE_TEXT_NO_BLUETOOTH
             else -> SERVICE_TEXT_OWN_LINK
         }
         if (wanted == backgroundServiceRunning) {
-            if (wanted && text != serviceText && !showsCameraInNotification) {
+            if (wanted && (title != serviceTitle || text != serviceText) && !showsCameraInNotification) {
                 try {
-                    GpsTrackerService.setText(getApplication(), text)
+                    GpsTrackerService.setText(getApplication(), title, text)
+                    serviceTitle = title
                     serviceText = text
                 } catch (e: Exception) {
                     Log.w(TAG, "Could not change the background service's notification", e)
@@ -1212,7 +1276,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 // Android refuses a location service to an app without the permission
                 if (!gpsEngine.hasLocationPermission()) return
                 serviceStartedOnScreen = appVisible
-                GpsTrackerService.start(getApplication(), holdAwake = !waitingForCamera, text = text)
+                GpsTrackerService.start(getApplication(), holdAwake = !waitingForCamera, title = title, text = text)
+                serviceTitle = title
                 serviceText = text
             } else {
                 GpsTrackerService.stop(getApplication())
@@ -1238,6 +1303,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             backgroundServiceRefused = false
             updateBackgroundService()
         }
+        pauseSearchOffScreen()
     }
 
     /**
@@ -1307,6 +1373,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         if (visible) {
             backgroundServiceRefused = false
             updateBackgroundService()
+            if (looksOnReturn) lookOnOpening()
+        } else {
+            pauseSearchOffScreen()
         }
     }
 

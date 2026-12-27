@@ -21,6 +21,8 @@ object WearOngoingStatus {
     private const val STOPWATCH_DRIFT_THRESHOLD_MS = 3_000L
 
     data class Snapshot(
+        val isSearching: Boolean = false,
+        val isConnecting: Boolean = false,
         val isConnected: Boolean = false,
         val isAwake: Boolean = false,
         val isRecording: Boolean = false,
@@ -35,6 +37,8 @@ object WearOngoingStatus {
     fun templateFor(snapshot: Snapshot): String = when {
         snapshot.isRecording && snapshot.recordingStartedElapsedMs != null -> "REC #time#"
         snapshot.isRecording -> "Recording"
+        snapshot.isSearching -> "Searching..."
+        snapshot.isConnecting -> "Connecting..."
         snapshot.isConnected && snapshot.isAwake && snapshot.linkedThroughPeer -> "Through Phone"
         snapshot.isConnected && snapshot.isAwake -> "Camera Ready"
         snapshot.isConnected && !snapshot.isAwake -> "Camera Is Off"
@@ -75,6 +79,8 @@ object WearOngoingStatus {
             }
         }
         return Snapshot(
+            isSearching = ble.connectionStatus == BleConnectionStatus.SCANNING,
+            isConnecting = ble.connectionStatus == BleConnectionStatus.CONNECTING,
             isConnected = isConnected,
             isAwake = isAwake,
             isRecording = isRecording,

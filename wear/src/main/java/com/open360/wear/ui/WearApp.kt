@@ -244,7 +244,7 @@ private fun WearPermissionDisclosureScreen(
                 DisclosureNoteCard(
                     icon = Icons.Default.LocationOn,
                     title = "Location & Background GPS",
-                    detail = "Logs GPS speed and routes for camera clips, including when connected with the screen off.",
+                    detail = "Logs GPS speed and routes for camera clips, also with the screen off while it looks for the camera or is connected.",
                     modifier = Modifier.transformedHeight(this, transformationSpec),
                     transformation = SurfaceTransformation(transformationSpec)
                 )

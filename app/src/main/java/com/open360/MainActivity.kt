@@ -73,7 +73,7 @@ class MainActivity : ComponentActivity() {
             if (pending != null) {
                 pending()
             } else {
-                cameraViewModel.connectBle()
+                cameraViewModel.lookForCamera()
             }
         } else if (pending != null) {
             Toast.makeText(

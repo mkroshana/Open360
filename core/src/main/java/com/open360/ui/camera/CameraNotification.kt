@@ -6,9 +6,9 @@ import com.open360.core.ble.CameraMode
 import com.open360.core.model.CaptureMode
 
 /**
- * What the notification shown while the camera is linked says: a title, a line of status, the
- * shutter's label when the shutter can be used, and whether a recording is running, in which
- * case the notification counts its time.
+ * What the notification shown while the camera is linked or looked for says: a title, a line of
+ * status, the shutter's label when the shutter can be used, and whether a recording is running,
+ * in which case the notification counts its time.
  */
 data class CameraNotificationContent(
     val title: String,
@@ -21,6 +21,13 @@ object CameraNotificationText {
 
     const val TITLE_CONNECTED = "Camera Connected"
     const val TEXT_OWN_LINK = "GPS is sent to the camera while recording"
+
+    /** The title by how far the link to the camera has come, before anything it says itself. */
+    fun linkTitle(ble: BleCameraState): String = when {
+        ble.connectionStatus == BleConnectionStatus.SCANNING -> "Looking for Camera"
+        ble.connectionStatus == BleConnectionStatus.CONNECTING || ble.isReconnecting -> "Connecting to Camera"
+        else -> TITLE_CONNECTED
+    }
 
     /**
      * The notification for the camera as the app shows it. [throughPeer] names the other device
@@ -39,10 +46,7 @@ object CameraNotificationText {
         if (ble.isWaitingForBluetooth) {
             return CameraNotificationContent("Bluetooth Is Off", "Turn it on to link to the camera again")
         }
-        if (!linked) {
-            val title = if (ble.isReconnecting) "Connecting to Camera" else TITLE_CONNECTED
-            return CameraNotificationContent(title, idleText)
-        }
+        if (!linked) return CameraNotificationContent(linkTitle(ble), idleText)
         if (!ble.isCameraAwake) return CameraNotificationContent("Camera Is Off", idleText)
 
         val mode = CameraMode.inGroup(ble.details.subModes, photo = currentMode == CaptureMode.PHOTO)

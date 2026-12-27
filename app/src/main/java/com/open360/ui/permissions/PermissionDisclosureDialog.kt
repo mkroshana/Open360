@@ -57,7 +57,7 @@ fun PermissionDisclosureDialog(
                 DisclosureRow(
                     icon = Icons.Default.LocationOn,
                     title = "Location & Background GPS Tracking",
-                    description = "Reads GPS coordinates, speed, and altitude to embed into camera recordings and save local GPX/FIT tracks. When Background GPS Tracking is enabled, a foreground location service keeps recording while connected to your camera even with the screen off."
+                    description = "Reads GPS coordinates, speed, and altitude to embed into camera recordings and save local GPX/FIT tracks. When Background GPS Tracking is enabled, a foreground location service keeps GPS on while Open360 looks for your camera and while it is connected, even with the screen off."
                 )
 
                 DisclosureRow(
