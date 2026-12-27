@@ -674,7 +674,9 @@ class GpsRemoteBleManager(
             return
         }
 
-        val scanner = bluetoothAdapter?.bluetoothLeScanner ?: run {
+        // Android can go on giving a scanner while Bluetooth is off, for its own scanning, and
+        // then fails the search
+        val scanner = bluetoothAdapter?.takeIf { it.isEnabled }?.bluetoothLeScanner ?: run {
             _state.update { it.copy(lastError = BLUETOOTH_IS_OFF) }
             return
         }
