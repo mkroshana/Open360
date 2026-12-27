@@ -15,7 +15,11 @@ object CameraFileList {
 
     private val VIDEO_EXTENSIONS = setOf("mp4", "insv", "lrv")
 
-    /** Files to show for [paths], in the camera's order (newest first), each at [baseUrl] + its path. */
+    /**
+     * Files to show for [paths], in the camera's order (newest first), each at [baseUrl] + its path.
+     * One without a name is left out: while it records, a GO 3S lists one next to the new clip, most
+     * likely that clip's copy.
+     */
     fun toMediaFiles(paths: List<String>, baseUrl: String): List<CameraMediaFile> {
         val previews = HashMap<String, String>()
         val clips = HashSet<String>()
@@ -29,6 +33,7 @@ object CameraFileList {
 
         return paths.mapNotNull { path ->
             val name = fileName(path)
+            if (name.none { it.isLetterOrDigit() }) return@mapNotNull null
             val match = NAME.matchEntire(name)
             // A low-resolution copy goes with its clip
             if (match != null && match.kind() == "LRV" && match.clipKey() in clips) return@mapNotNull null

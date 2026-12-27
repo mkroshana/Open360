@@ -56,6 +56,18 @@ class CameraFileListTest {
     }
 
     @Test
+    fun testAnEntryWithoutANameIsLeftOut() {
+        // As while the first clip is being recorded
+        val clips = listOf("/DCIM/Camera01/VID_20261227_115203_00_261.mp4", "/DCIM/Camera01/VID_20261227_115136_00_260.mp4")
+        for (nameless in listOf("", "/", "/DCIM/Camera01/", "/DCIM/Camera01/ ", "/DCIM/Camera01/\u0000\u0000")) {
+            val files = CameraFileList.toMediaFiles(listOf(clips[0], nameless, clips[1]), base)
+            assertEquals(listOf("VID_20261227_115203_00_261.mp4", "VID_20261227_115136_00_260.mp4"), files.map { it.name })
+            assertNull(files[0].previewUrl)
+            assertEquals(listOf(clips[0]), files[0].cameraPaths)
+        }
+    }
+
+    @Test
     fun testCopiesWithoutTheirClipAndOtherNamesAreKept() {
         val files = CameraFileList.toMediaFiles(
             listOf(
