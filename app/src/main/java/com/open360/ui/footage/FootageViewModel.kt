@@ -220,10 +220,9 @@ class FootageViewModel(application: Application) : AndroidViewModel(application)
     }
 
     private fun onClipGpsStartCorrected(file: CameraMediaFile) {
-        _uiState.update { state ->
-            val onPhone = state.cameraFiles.firstOrNull { it.fileUrl == file.fileUrl }?.isImported
-                ?: file.isImported
-            state.copy(gpsStartCorrected = state.gpsStartCorrected + (file.name to onPhone))
+        _uiState.update {
+            val hasWrongCopy = CameraFileActions.hasWrongCopy(file, it.cameraFiles, saving = it.downloadProgressMap.keys)
+            it.copy(gpsStartCorrected = it.gpsStartCorrected + (file.name to hasWrongCopy))
         }
     }
 

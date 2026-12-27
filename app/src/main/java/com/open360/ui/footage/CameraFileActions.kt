@@ -101,6 +101,14 @@ object CameraFileActions {
     }
 
     /**
+     * Whether a copy of [file] from before its correction is on the phone, going by the camera's list as
+     * [listed] now. One [being saved][saving] is not: Android 8 and 9 show it from its first byte on, and
+     * it has the right start.
+     */
+    fun hasWrongCopy(file: CameraMediaFile, listed: List<CameraMediaFile>, saving: Set<String>): Boolean =
+        file.name !in saving && asListed(listOf(file), listed).first().isImported
+
+    /**
      * The [corrected] clips, as [gpsStartCorrectedNotice] takes them, once the camera's list has been
      * read as [listed]. One the camera no longer has is left out: the notice asks for the copy on the
      * phone to be deleted and downloaded again, and it may be the only one now. A copy deleted since is

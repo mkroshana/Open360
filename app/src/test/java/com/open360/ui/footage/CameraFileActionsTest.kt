@@ -3,7 +3,9 @@ package com.open360.ui.footage
 import com.open360.core.control.CameraDeleteResult
 import com.open360.core.model.CameraMediaFile
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class CameraFileActionsTest {
@@ -216,6 +218,18 @@ class CameraFileActionsTest {
             "Corrected the GPS start time of 2 clips. The camera had saved wrong ones. The copies on this phone still have the wrong ones: delete them under Downloaded, then download the clips again.",
             CameraFileActions.gpsStartCorrectedNotice(mapOf("a.mp4" to true, "b.mp4" to true))
         )
+    }
+
+    @Test
+    fun aCopyBeingSavedIsNotOneFromBeforeTheCorrection() {
+        val checked = clip(1)
+        val nowOnPhone = listOf(clip(1, imported = true), clip(3))
+        assertTrue(CameraFileActions.hasWrongCopy(checked, nowOnPhone, saving = emptySet()))
+        assertTrue(CameraFileActions.hasWrongCopy(checked, nowOnPhone, saving = setOf("VID_3.mp4")))
+        // Android 8 and 9 show it as if it were whole
+        assertFalse(CameraFileActions.hasWrongCopy(checked, nowOnPhone, saving = setOf("VID_1.mp4")))
+        assertFalse(CameraFileActions.hasWrongCopy(checked, listOf(clip(1)), saving = emptySet()))
+        assertTrue("as it was when no longer listed", CameraFileActions.hasWrongCopy(clip(1, imported = true), emptyList(), emptySet()))
     }
 
     @Test

@@ -300,6 +300,27 @@ class FootageRepositoryTest {
     }
 
     @Test
+    fun aDownloadThatEndsWhileItsClipIsToldOfWaits() {
+        val name = "PRO_VID_20261222_100100_00_001.mp4"
+        val checked = CheckedGpsClips(Application())
+        checked.settleUnconfirmed(name) { error("not one of them") }
+
+        checked.rememberUnconfirmed(name)
+        // What a download does just before its copy shows on the phone
+        val ending = Thread { checked.forgetUnconfirmed(name) }
+        var told = false
+        checked.settleUnconfirmed(name) {
+            ending.start()
+            ending.join(200)
+            assertTrue(ending.isAlive)
+            told = true
+        }
+        assertTrue(told)
+        ending.join(5_000)
+        assertFalse(ending.isAlive)
+    }
+
+    @Test
     fun preDownloadCheckFixesClipAndSkipsWhenLiveViewBusy() = runBlocking {
         val checked = CheckedGpsClips(Application())
         val lastMs = baseMs + 172_000L

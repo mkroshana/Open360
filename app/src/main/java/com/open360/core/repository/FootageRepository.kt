@@ -101,6 +101,15 @@ class CheckedGpsClips(context: Context) {
     @Synchronized
     fun forgetUnconfirmed(name: String): Boolean = unconfirmed.remove(name).also { if (it) persistLocked() }
 
+    /**
+     * Runs [tell] if [name] was remembered as unconfirmed, which it no longer is after this. A download
+     * of it that ends meanwhile waits, so that its copy is not taken for one from before.
+     */
+    @Synchronized
+    fun settleUnconfirmed(name: String, tell: () -> Unit) {
+        if (forgetUnconfirmed(name)) tell()
+    }
+
     @Synchronized
     fun retainOnly(listedNames: Set<String>) {
         val fewerNames = names.retainAll(listedNames)
@@ -399,7 +408,7 @@ class FootageRepository(
                 Log.w(TAG, "GPS start of ${file.name} sent, but not read back")
                 checkedGpsClips.rememberUnconfirmed(file.name)
             }
-            GpsStartCheckResult.Fine -> if (checkedGpsClips.forgetUnconfirmed(file.name)) {
+            GpsStartCheckResult.Fine -> checkedGpsClips.settleUnconfirmed(file.name) {
                 Log.i(TAG, "GPS start of ${file.name} was corrected when it could not be read back")
                 onCorrected(file)
             }
