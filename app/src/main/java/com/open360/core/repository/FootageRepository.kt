@@ -78,9 +78,9 @@ class CheckedGpsClips(context: Context) {
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val names = stored(KEY_CHECKED)
 
-    // Clips sent a right start that could not be read back while a copy from before was on the phone:
-    // once one is found right, that copy is known to be wrong
-    private val oldCopies = stored(KEY_OLD_COPIES)
+    // Clips sent a right start that could not be read back, and not downloaded since: one found right
+    // was corrected then, and a copy of it on the phone is from before
+    private val unconfirmed = stored(KEY_UNCONFIRMED)
 
     private fun stored(key: String): MutableSet<String> = HashSet(prefs?.getStringSet(key, null).orEmpty())
 
@@ -93,31 +93,31 @@ class CheckedGpsClips(context: Context) {
     }
 
     @Synchronized
-    fun rememberOldCopy(name: String) {
-        if (oldCopies.add(name)) persistLocked()
+    fun rememberUnconfirmed(name: String) {
+        if (unconfirmed.add(name)) persistLocked()
     }
 
-    /** Whether an old copy of [name] was remembered. It no longer is after this. */
+    /** Whether [name] was remembered as unconfirmed. It no longer is after this. */
     @Synchronized
-    fun forgetOldCopy(name: String): Boolean = oldCopies.remove(name).also { if (it) persistLocked() }
+    fun forgetUnconfirmed(name: String): Boolean = unconfirmed.remove(name).also { if (it) persistLocked() }
 
     @Synchronized
     fun retainOnly(listedNames: Set<String>) {
         val fewerNames = names.retainAll(listedNames)
-        if (oldCopies.retainAll(listedNames) || fewerNames) persistLocked()
+        if (unconfirmed.retainAll(listedNames) || fewerNames) persistLocked()
     }
 
     private fun persistLocked() {
         prefs?.edit {
             putStringSet(KEY_CHECKED, HashSet(names))
-            putStringSet(KEY_OLD_COPIES, HashSet(oldCopies))
+            putStringSet(KEY_UNCONFIRMED, HashSet(unconfirmed))
         }
     }
 
     private companion object {
         const val PREFS_NAME = "open360_checked_gps_clips"
         const val KEY_CHECKED = "checked"
-        const val KEY_OLD_COPIES = "old_copies"
+        const val KEY_UNCONFIRMED = "unconfirmed"
     }
 }
 
@@ -392,14 +392,14 @@ class FootageRepository(
                     "Corrected GPS start of ${file.name}: ${result.oldStartMs} -> ${result.newStartMs} " +
                         "(GPS ${result.firstGpsMs}..${result.lastGpsMs})"
                 )
-                checkedGpsClips.forgetOldCopy(file.name)
+                checkedGpsClips.forgetUnconfirmed(file.name)
                 onCorrected(file)
             }
             GpsStartCheckResult.WriteUnconfirmed -> {
                 Log.w(TAG, "GPS start of ${file.name} sent, but not read back")
-                if (file.isImported) checkedGpsClips.rememberOldCopy(file.name)
+                checkedGpsClips.rememberUnconfirmed(file.name)
             }
-            GpsStartCheckResult.Fine -> if (checkedGpsClips.forgetOldCopy(file.name)) {
+            GpsStartCheckResult.Fine -> if (checkedGpsClips.forgetUnconfirmed(file.name)) {
                 Log.i(TAG, "GPS start of ${file.name} was corrected when it could not be read back")
                 onCorrected(file)
             }
@@ -831,9 +831,9 @@ class FootageRepository(
                     }
                 }
 
+                checkedGpsClips.forgetUnconfirmed(file.name)
                 finalizeDownloadUri(dest)
                 finalized = true
-                checkedGpsClips.forgetOldCopy(file.name)
                 Result.success(dest)
             }
         } catch (e: Exception) {
@@ -869,9 +869,9 @@ class FootageRepository(
                 }
             }
 
+            checkedGpsClips.forgetUnconfirmed(name)
             finalizeDownloadUri(dest)
             finalized = true
-            checkedGpsClips.forgetOldCopy(name)
             Result.success(dest)
         } catch (e: Exception) {
             if (!finalized) deleteUnfinalizedUri(destinationUri)

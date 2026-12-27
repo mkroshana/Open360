@@ -261,12 +261,12 @@ class FootageRepositoryTest {
     fun aCorrectionThatCouldNotBeReadBackIsToldOfOnceItIsSeen() = runBlocking {
         val app = AppWithPreferences()
         val lastMs = baseMs + 172_000L
-        val clips = (1..3).map { n ->
+        val clips = (1..4).map { n ->
             val name = "PRO_VID_20261222_10010${n}_00_00$n.mp4"
             val path = "/DCIM/Camera01/$name"
             extras[path to 1] = metadata(lastMs + 100L)
             extras[path to 7] = gpsPair(baseMs, lastMs)
-            CameraMediaFile(name = name, fileUrl = "http://$host$path", isImported = n != 3, cameraPaths = listOf(path))
+            CameraMediaFile(name = name, fileUrl = "http://$host$path", cameraPaths = listOf(path))
         }
         fun startOf(clip: CameraMediaFile) =
             ProtoReader.first(ProtoReader.parse(extras[clip.cameraPaths[0] to 1]!!)!!, 36)!!.numeric
@@ -280,22 +280,23 @@ class FootageRepositoryTest {
         assertEquals("not known to have been corrected yet", listOf(clips[1].name), corrected)
         assertFalse(checked.contains(clips[0].name))
 
-        // The app started again meanwhile, it is told of, as the copy on the phone has the wrong start
+        // It is told of once it is found right, also when the app has been started again meanwhile
         checked = CheckedGpsClips(app)
         assertTrue(checked.contains(clips[1].name))
         val repo = repository(directLink = null, checked = checked)
-        repo.checkGpsStarts(clips.take(2), host) { corrected += it.name }
-        assertEquals(listOf(clips[1].name, clips[0].name), corrected)
+        repo.checkGpsStarts(clips.take(3), host) { corrected += it.name }
+        assertEquals(listOf(clips[1].name, clips[0].name, clips[2].name), corrected)
         assertTrue(checked.contains(clips[0].name))
 
-        // The third has no copy on the phone. One downloaded before it is found right has the right start
+        // The last is downloaded before it is found right, which forgets it: that copy has the right start
         linkEndsAfterWrites = 1
         repo.checkGpsStarts(clips, host) { corrected += it.name }
-        assertEquals(baseMs + 900L, startOf(clips[2]))
-        assertFalse(checked.contains(clips[2].name))
-        repo.checkGpsStarts(listOf(clips[2].copy(isImported = true)), host) { corrected += it.name }
-        assertTrue(checked.contains(clips[2].name))
-        assertEquals("the first two, each told of once", 2, corrected.size)
+        assertEquals(baseMs + 900L, startOf(clips[3]))
+        assertFalse(checked.contains(clips[3].name))
+        assertTrue(checked.forgetUnconfirmed(clips[3].name))
+        repo.checkGpsStarts(clips, host) { corrected += it.name }
+        assertTrue(checked.contains(clips[3].name))
+        assertEquals("the first three, each told of once", 3, corrected.size)
     }
 
     @Test
