@@ -43,6 +43,21 @@ class RepeatedReadTest {
     }
 
     @Test
+    fun aReadingKnowsThatAnotherFollowsIt() = runTest {
+        val last = mutableListOf<Boolean>()
+        lateinit var list: RepeatedRead
+        list = RepeatedRead(this) {
+            delay(100)
+            last += !list.isAskedAgain
+        }
+        list.request()
+        advanceTimeBy(50)
+        list.request()
+        advanceUntilIdle()
+        assertEquals("only the second has missed nothing", listOf(false, true), last)
+    }
+
+    @Test
     fun severalRequestsDuringAReadingTakeOneMore() = runTest {
         val list = reading()
         list.request()

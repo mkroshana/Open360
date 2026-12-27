@@ -102,6 +102,7 @@ class FootageViewModel(application: Application) : AndroidViewModel(application)
     private var downloadJobs = mutableMapOf<String, Job>()
     private var joinJob: Job? = null
     private val cameraListing = RepeatedRead(viewModelScope) { readCameraFiles() }
+    private val phoneListing = RepeatedRead(viewModelScope) { readPhoneFiles() }
     private val listGeneration = MutableStateFlow(0L)
 
     // Downloads that ended since the last reading of the camera's list began, which it may have missed:
@@ -446,15 +447,18 @@ class FootageViewModel(application: Application) : AndroidViewModel(application)
         _uiState.update { it.copy(isSelecting = false, selectedCameraFiles = emptySet()) }
     }
 
-    fun loadDownloadedFiles() {
-        viewModelScope.launch {
-            val list = repository.getLocalFiles()
-            _uiState.update {
-                it.copy(
-                    downloadedFiles = list,
-                    gpsStartCorrected = CameraFileActions.correctedAfterReadingPhone(it.gpsStartCorrected, list)
-                )
-            }
+    /** Reads the files on the phone. Asked for while they are being read, they are read once more after that. */
+    fun loadDownloadedFiles() = phoneListing.request()
+
+    private suspend fun readPhoneFiles() {
+        val list = repository.getLocalFiles()
+        _uiState.update {
+            it.copy(
+                downloadedFiles = list,
+                // A copy saved since this reading began may be missing from it: the next one tells which are gone
+                gpsStartCorrected = if (phoneListing.isAskedAgain) it.gpsStartCorrected
+                else CameraFileActions.correctedAfterReadingPhone(it.gpsStartCorrected, list)
+            )
         }
     }
 

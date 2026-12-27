@@ -10,25 +10,28 @@ import kotlinx.coroutines.launch
  */
 internal class RepeatedRead(private val scope: CoroutineScope, private val read: suspend () -> Unit) {
     private var job: Job? = null
-    private var askedAgain = false
+
+    /** Whether one more run follows the one under way, which may have passed what has changed since it began. */
+    var isAskedAgain = false
+        private set
 
     fun request() {
         if (job?.isActive == true) {
-            askedAgain = true
+            isAskedAgain = true
             return
         }
         job = scope.launch {
             do {
-                askedAgain = false
+                isAskedAgain = false
                 read()
-            } while (askedAgain)
+            } while (isAskedAgain)
         }
     }
 
     /** Drops the run under way, as what it reads is known to be out of date, and starts a new one. */
     fun restart() {
         job?.cancel()
-        askedAgain = false
+        isAskedAgain = false
         request()
     }
 }
