@@ -17,8 +17,8 @@ android {
         applicationId = "com.mkroshana.open360"
         minSdk = 30
         targetSdk = 35
-        versionCode = 20004
-        versionName = "0.3.0-beta.1"
+        versionCode = 20005
+        versionName = "0.3.1-beta.1"
         missingDimensionStrategy("distribution", "play")
     }
 

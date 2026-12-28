@@ -1,0 +1,10 @@
+Open360 v0.3.1-beta.1 (Beta):
+- Fixed the app disconnecting after a download over Wi-Fi
+- Reconnects after Bluetooth turns off and on, even while recording
+- The watch keeps looking for the camera with its screen off
+- More reliable switching between phone and watch
+- Fixes clips the camera saved with a wrong GPS start time
+- New layout for phones held sideways
+- Footage list updates by itself after a recording
+- Shutter button on more lock screens
+- Fixed a watch app crash
